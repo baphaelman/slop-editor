@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Slop editor</title>
+<meta name="description" content="Track who wrote every word on a page: the AI, you, or nobody.">
+<link rel="stylesheet" href="slop.css">
+<style>
+  :root {
+    --bg: #faf8f5; --panel: #ffffff; --ink: #1d1a22; --ink-2: #4f4a57; --ink-3: #87818f; --rule: #e6e2e9;
+    --accent: #6d35d0; --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; --mono: ui-monospace, "SF Mono", Menlo, monospace;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #131118; --panel: #1c1a22; --ink: #f2eff6; --ink-2: #c3bdcc; --ink-3: #8d8796; --rule: #2d2a34; --accent: #b892ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 17px/1.65 var(--sans); -webkit-font-smoothing: antialiased; }
+  a { color: inherit; text-decoration-color: color-mix(in srgb, currentColor 35%, transparent); text-underline-offset: 3px; }
+  a:hover { text-decoration-color: currentColor; }
+  .wrap { max-width: 720px; margin: 0 auto; padding: 0 20px; }
+
+  header.top { position: sticky; top: 0; z-index: 5; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(8px); border-bottom: 1px solid var(--rule); }
+  header.top .wrap { display: flex; align-items: center; gap: 18px; min-height: 56px; }
+  .mark { display: flex; align-items: center; gap: 9px; font-weight: 700; letter-spacing: -0.01em; text-decoration: none; white-space: nowrap; }
+  .mark i { width: 18px; height: 18px; border-radius: 50%; background: conic-gradient(var(--ink) 38%, var(--accent) 0); }
+  header.top .slop-meter { margin: 0 0 0 auto; font-size: 0.82rem; }
+  header.top .slop-legend { display: none; }
+
+  /* the page's words: markdown blocks, drawn by slop.js from page.body (data-slop-md) */
+  .doc { margin: 56px 0 40px; font: 1.06rem/1.65 var(--serif); }
+  .doc > * { margin: 0 0 16px; text-wrap: pretty; }
+  .doc h1 { margin: 0 0 22px; font: 600 clamp(2.3rem, 6.4vw, 3.6rem)/1.06 var(--serif); letter-spacing: -0.02em; text-wrap: balance; }
+  .doc h1 + p { font: 1.2rem/1.55 var(--sans); color: var(--ink-2); margin-bottom: 8px; }
+  .doc h2 { margin: 44px 0 14px; padding-top: 36px; border-top: 1px solid var(--rule); font: 600 1.7rem/1.2 var(--serif); letter-spacing: -0.01em; }
+  .doc h3 { margin: 28px 0 10px; font: 600 1.2rem/1.3 var(--sans); }
+  .doc h4, .doc h5, .doc h6 { margin: 22px 0 8px; font: 600 0.8rem/1.4 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-3); }
+  .doc blockquote { padding: 14px 18px; border-left: 3px solid var(--accent); border-radius: 0 12px 12px 0; background: var(--panel); font-size: 1.1rem; }
+  code, .code { padding: 1px 5px; border-radius: 5px; background: color-mix(in srgb, var(--ink) 7%, transparent); font: 0.86em var(--mono); }
+
+  .how { margin: 0 0 8px; padding: 12px 16px; border: 1px dashed var(--rule); border-radius: 12px; font-size: 0.86rem; color: var(--ink-2); }
+  .how kbd { padding: 0 5px; border: 1px solid var(--rule); border-radius: 5px; background: var(--panel); font: 0.82rem var(--mono); }
+  html:not(.slop-live) .how { display: none; }
+
+  footer { padding: 32px 0 120px; border-top: 1px solid var(--rule); font-size: 0.9rem; color: var(--ink-2); }
+  footer .wrap { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <div class="wrap">
+    <a class="mark" href="#"><i aria-hidden="true"></i>Slop editor</a>
+    <div data-slop-meter></div>
+  </div>
+</header>
+
+<main class="wrap">
+  <article class="doc" data-slop="page.body" data-slop-md></article>
+  <p class="how">Type into the page. Start a paragraph with <kbd>#</kbd>&nbsp;to&nbsp;<kbd>######</kbd> and a space for a heading, <kbd>&gt;</kbd> and a space for a quote, on any line; while you type, the marks show, so you can change them. The slop switch over the text covers the section you're in. <kbd>Enter</kbd> breaks the line, twice starts a new paragraph. <kbd>⌘A</kbd> and paste replaces it all. <kbd>⌘B</kbd> <kbd>⌘I</kbd> <kbd>⌘E</kbd> <kbd>⌘K</kbd> style a selection. Pasted markdown keeps its headings, bold and links.</p>
+</main>
+
+<footer>
+  <div class="wrap">
+    <a href="https://github.com/baphaelman/slop-editor">GitHub</a>
+    <a href="https://www.npmjs.com/package/slop-editor">npm</a>
+    <a href="index.html">The full demo</a>
+  </div>
+</footer>
+
+<script type="application/json" id="slop-text">
+{
+  "version": 1,
+  "_show": "colors",
+  "page": {
+    "body": "# Slop editor\n\nTrack who wrote every word on a page: the AI, you, or nobody.\n\n## Paste your text here\n\nClick into this paragraph and paste. Then start any paragraph with `##` and a space to make it a section.\n\n> AI text is slop until you make it yours."
+  }
+}
+</script>
+<script src="slop.js"></script>
+<script>
+  Slop.start({ edit: 'local' });
+</script>
+</body>
+</html>

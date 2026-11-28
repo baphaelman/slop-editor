@@ -13,7 +13,7 @@ Read [ARCHITECTURE.md](../ARCHITECTURE.md) (how it's built, design principles) b
   - bump `version`;
   - check that every `me` and `ok` piece survives word for word.
 
-  The open tab will get a 409 on its next save; tell the user to reload it.
+  Under `slop-editor edit`, the open tab merges the edit in (`/__slop/events`), keeping what's typed there and unsaved. Elsewhere (Vite reloads; older versions) it gets a 409 on its next save: tell the user to reload it.
 - **Edit servers:** find running ones with `ps aux | grep 'cli.mjs edit'` (or `lsof -iTCP -sTCP:LISTEN -P`). Never stop a process you didn't start.
 - Keep the design principles in ARCHITECTURE.md unless the user changes them.
 - After changing `slop.js` or `slop.css`, pages with inlined code need `node cli.mjs sync <page>`.

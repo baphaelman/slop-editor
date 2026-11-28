@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Markdown box</title>
+<meta name="description" content="One box of markdown that you and an agent write in, colored by who wrote what.">
+<link rel="stylesheet" href="slop.css">
+<style>
+  :root {
+    --bg: #faf8f5; --panel: #ffffff; --ink: #1d1a22; --ink-2: #4f4a57; --ink-3: #87818f; --rule: #e6e2e9;
+    --accent: #6d35d0; --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; --mono: ui-monospace, "SF Mono", Menlo, monospace;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #131118; --panel: #1c1a22; --ink: #f2eff6; --ink-2: #c3bdcc; --ink-3: #8d8796; --rule: #2d2a34; --accent: #b892ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
+  a { color: inherit; text-underline-offset: 3px; }
+  .wrap { max-width: 760px; margin: 0 auto; padding: 0 16px; }
+
+  header.top { display: flex; align-items: center; gap: 16px; min-height: 64px; }
+  header.top h1 { margin: 0; font: 700 1rem/1.2 var(--sans); letter-spacing: -0.01em; }
+  header.top .slop-meter { margin: 0 0 0 auto; font-size: 0.82rem; }
+
+  /* the box: one data-slop-md text, page.body */
+  .box { min-height: 60vh; padding: 28px 32px; border: 1px solid var(--rule); border-radius: 14px; background: var(--panel); font: 1.04rem/1.65 var(--serif); }
+  .box > * { margin: 0 0 14px; text-wrap: pretty; }
+  .box > :last-child { margin-bottom: 0; }
+  .box h1 { margin-bottom: 18px; font: 600 2.1rem/1.1 var(--serif); letter-spacing: -0.02em; }
+  .box h2 { margin: 30px 0 10px; font: 600 1.45rem/1.25 var(--serif); }
+  .box h3 { margin: 22px 0 8px; font: 600 1.12rem/1.3 var(--sans); }
+  .box h4, .box h5, .box h6 { margin: 18px 0 6px; font: 600 0.8rem/1.4 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-3); }
+  .box > :first-child { margin-top: 0; }
+  .box blockquote { padding: 10px 16px; border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--ink) 4%, transparent); border-radius: 0 10px 10px 0; }
+  .slop-editing .box.slop-empty { min-height: 60vh; outline: none; }
+  .box.slop-empty:not(:focus)::before { content: "Type or paste markdown here."; color: var(--ink-3); }
+  code { padding: 1px 5px; border-radius: 5px; background: color-mix(in srgb, var(--ink) 7%, transparent); font: 0.86em var(--mono); }
+
+  .how { margin: 14px 0 120px; font-size: 0.86rem; color: var(--ink-2); }
+  .how p { margin: 0 0 6px; }
+  .how kbd { padding: 0 5px; border: 1px solid var(--rule); border-radius: 5px; background: var(--panel); font: 0.8rem var(--mono); }
+
+  @media (max-width: 520px) {
+    .box { padding: 20px 18px; }
+    .box h1 { font-size: 1.7rem; }
+    header.top h1 { white-space: nowrap; }
+    header.top .slop-legend { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<main class="wrap">
+  <header class="top">
+    <h1>Markdown box</h1>
+    <div data-slop-meter></div>
+  </header>
+
+  <article class="box" data-slop="page.body" data-slop-md></article>
+
+  <div class="how">
+    <p>Type or paste markdown: <kbd>#</kbd>&nbsp;to&nbsp;<kbd>######</kbd> and a space for a heading, <kbd>&gt;</kbd> and a space for a quote. Pasted markdown keeps its headings, bold and links. What you type is yours.</p>
+    <p>For an agent to write in it, open it with <code>npx slop-editor edit playground.html</code>, save (<kbd>⌘S</kbd>), and ask your agent to write in <code>page.body</code> of <code>playground.html</code>. Its words show up here as it saves, as slop, merged with anything you typed since.</p>
+  </div>
+</main>
+
+<script type="application/json" id="slop-text">
+{
+  "version": 3,
+  "_show": "colors",
+  "page": {
+    "body": ""
+  }
+}
+</script>
+<script src="slop.js"></script>
+<script>
+  Slop.start({ edit: 'local' });
+</script>
+</body>
+</html>

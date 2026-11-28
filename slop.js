@@ -176,7 +176,8 @@ const Slop = (() => {
     }
     // `value` after the words as they read, from `start` to `end`, were replaced with `typed` (typed by me): letters
     // typed are escaped, the markup around and inside the stretch stays, and markup left with nothing in it goes
-    function editRead(value, start, end, typed, by = 'me') {
+    // (`raw`: what's typed is markup, as markdown pasted into a page that reads it is)
+    function editRead(value, start, end, typed, by = 'me', raw = false) {
         const text = plain(value);
         const authors = authorsByChar(value);
         const { at, len } = readOf(value);
@@ -187,7 +188,7 @@ const Slop = (() => {
         marks.forEach(([s, l, pair]) => { if (l === 1 && !pair && text[s] === '\\' && gone.has(s + 1)) gone.add(s); });
         // where the typing goes: after the letter before it, so it takes that letter's bold, link or code
         const to = start > 0 ? at[start - 1] + len[start - 1] : 0;
-        const escaped = typed.replace(/[\\*`[\]{]/g, '\\$&');
+        const escaped = raw ? typed : typed.replace(/[\\*`[\]{]/g, '\\$&');
         // marks whose pair now holds nothing go too
         const markup = new Set(marks.flatMap(([s, l]) => [...Array(l).keys()].map((n) => s + n)));
         const holds = (from, until) => {
@@ -268,12 +269,51 @@ const Slop = (() => {
     function paragraphSpans(value, empty) {
         const text = plain(value);
         const spans = [];
-        const gap = /\n[ \t]*\n(?:[ \t]*\n)*/g; // more blank lines too, but not the spaces a paragraph starts with
+        // more blank lines too, but not the spaces a paragraph starts with
+        const gap = /\n(?:[ \t]*\n)+/g;
         let at = 0;
-        for (let m; (m = gap.exec(text));) { spans.push([at, m.index]); at = m.index + m[0].length; }
+        for (let m; (m = gap.exec(text));) {
+            if (!empty) { spans.push([at, m.index]); at = m.index + m[0].length; continue; }
+            // in an editor, every two line breaks more are an empty paragraph (Enter twice at the end of one in the
+            // middle), and an odd one out is a line break at the end of the paragraph before (Enter once there)
+            const nl = [...m[0]].flatMap((c, i) => (c === '\n' ? [m.index + i] : []));
+            let k = nl.length % 2;
+            spans.push([at, k ? nl[0] + 1 : m.index]);
+            for (; k + 2 < nl.length; k += 2) spans.push([nl[k + 1] + 1, nl[k + 1] + 1]);
+            at = m.index + m[0].length;
+        }
         spans.push([at, text.length]);
         const kept = empty ? spans : spans.filter(([s, e]) => text.slice(s, e).trim());
         return spans.length > 1 && kept.length ? kept : [[0, text.length]];
+    }
+    // a text in blocks, for an element that reads its paragraphs as markdown (data-slop-md): one that starts with "# "
+    // to "###### " is a heading, "> " a quote, any other a paragraph. A heading's line is a block of its own even
+    // without a blank line around it, as in markdown. [{tag, at, s, e}]: the block is [at, e) of the plain text, its
+    // words [s, e), after the mark
+    const BLOCK = /^(#{1,6}|>) /;
+    const HEADING = /^#{1,6} /;
+    function blocksOf(value, empty) {
+        const text = plain(value);
+        const spans = paragraphSpans(value, empty).flatMap(([at, e]) => {
+            const out = [];
+            let from = at;
+            for (let i = at; i <= e; i = text.indexOf('\n', i) + 1 || e + 1) {
+                if (i === at || !HEADING.test(text.slice(i, e))) continue;
+                out.push([from, i - 1]);
+                from = i;
+            }
+            out.push([from, e]);
+            // and the line after a heading starts a block of its own
+            return out.flatMap(([a, b]) => {
+                const nl = text.indexOf('\n', a);
+                return HEADING.test(text.slice(a, b)) && nl >= 0 && nl < b ? [[a, nl], [nl + 1, b]] : [[a, b]];
+            });
+        });
+        const kept = empty ? spans : spans.filter(([a, b]) => text.slice(a, b).trim());
+        return (kept.length ? kept : spans.slice(0, 1)).map(([at, e]) => {
+            const m = BLOCK.exec(text.slice(at, e));
+            return { tag: !m ? 'P' : m[1] === '>' ? 'BLOCKQUOTE' : `H${m[1].length}`, at, s: at + (m ? m[0].length : 0), e };
+        });
     }
     const slice = (value, s, e) => fromChars(plain(value).slice(s, e), authorsByChar(value).slice(s, e));
     function paragraphsOf(value) {
@@ -340,9 +380,11 @@ const Slop = (() => {
             else if (last?.link === run.link) last.runs.push(run);
             else parts.push({ link: run.link, runs: [run] });
         });
+        // a line break at the end draws no line of its own: while editing, a placeholder holds it open for the caret
+        const end = live.on && plain(value).endsWith('\n') ? '<br data-slop-end="">' : '';
         return parts.map((part) => (part.runs
             ? `<a href="${esc(part.link.href)}" target="_blank" rel="noopener">${part.runs.map(one).join('')}</a>`
-            : one(part))).join('');
+            : one(part))).join('') + end;
     }
 
     // what these texts are made of, as they read: written letters (spaces and filled-in values aside) and words, by
@@ -403,10 +445,14 @@ const Slop = (() => {
     // a copy of the block saved in the browser, carried over to a page the author has changed since: text by text,
     // the copy's value stays where the page's is still the one the copy was based on, and the page's wins where the
     // author changed, added or removed it. Groups (and _categories) merge key by key; what the copy added keeps its
-    // place after the key it followed
-    function rebase(base, mine, page) {
+    // place after the key it followed. `both`, for a text both changed: what to make of it (the page's, without one)
+    function rebase(base, mine, page, both) {
         const group = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
-        if (!group(base) || !group(mine) || !group(page)) return JSON.stringify(page) === JSON.stringify(base) ? mine : page;
+        const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+        if (!group(base) || !group(mine) || !group(page)) {
+            if (same(page, base)) return mine;
+            return !both || same(mine, base) || same(mine, page) ? page : both(base, mine, page);
+        }
         const keys = Object.keys(page);
         Object.keys(mine).forEach((k, i, order) => {
             if (keys.includes(k)) return;
@@ -415,10 +461,79 @@ const Slop = (() => {
         });
         const out = {};
         keys.forEach((k) => {
-            const v = rebase(base[k], mine[k], page[k]);
+            const v = rebase(base[k], mine[k], page[k], both);
             if (v !== undefined) out[k] = v;
         });
         return out;
+    }
+
+    // a text both the editor and the file changed since `base` (an agent wrote in it while it was open): line by line
+    // (diff3), each line with its authors. Where only one side changed lines, that side's; where both changed the same
+    // lines, both, mine first and a blank line between, so nobody's words are lost. `clashes` counts those
+    function mergeLines(base, mine, theirs, clashes = []) {
+        const isText = (v) => typeof v === 'string' || Array.isArray(v);
+        if (!isText(mine) || !isText(theirs)) return theirs;
+        // [{s, a: authors, nl: the line break's author}], a line's key its words and authors
+        const lines = (v) => {
+            const s = plain(v ?? '');
+            const a = authorsByChar(v ?? '');
+            const out = [];
+            let i = 0;
+            s.split('\n').forEach((line, j, all) => {
+                out.push({ s: line, a: a.slice(i, i + line.length), nl: j < all.length - 1 ? a[i + line.length] : null });
+                i += line.length + 1;
+            });
+            return out.map((x) => ({ ...x, key: `${x.s}\u0000${x.a.join()}` }));
+        };
+        const o = lines(isText(base) ? base : '');
+        const m = lines(mine);
+        const t = lines(theirs);
+        // for each line of o, the line of x it matches in a longest common subsequence (or -1)
+        const match = (x) => {
+            const L = Array.from({ length: o.length + 1 }, () => new Array(x.length + 1).fill(0));
+            for (let i = o.length - 1; i >= 0; i--) for (let j = x.length - 1; j >= 0; j--) L[i][j] = o[i].key === x[j].key ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+            const at = new Array(o.length).fill(-1);
+            for (let i = 0, j = 0; i < o.length && j < x.length;) {
+                if (o[i].key === x[j].key) { at[i] = j; i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++;
+            }
+            return at;
+        };
+        const inM = match(m);
+        const inT = match(t);
+        const eq = (x, y) => x.length === y.length && x.every((l, i) => l.key === y[i].key);
+        const out = [];
+        for (let i = 0, a = 0, b = 0; ;) {
+            if (i < o.length && inM[i] === a && inT[i] === b) { out.push(m[a]); i++; a++; b++; continue; }
+            let k = i;
+            while (k < o.length && (inM[k] < 0 || inT[k] < 0)) k++;
+            const [ka, kb] = k < o.length ? [inM[k], inT[k]] : [m.length, t.length];
+            const O = o.slice(i, k);
+            const A = m.slice(a, ka);
+            const B = t.slice(b, kb);
+            // what each side replaced, between the lines it kept at the start and the end: apart, both go in
+            const span = (X) => {
+                let p = 0;
+                let q = 0;
+                while (p < O.length && p < X.length && O[p].key === X[p].key) p++;
+                while (q < O.length - p && q < X.length - p && O[O.length - 1 - q].key === X[X.length - 1 - q].key) q++;
+                return { from: p, to: O.length - q, lines: X.slice(p, X.length - q) };
+            };
+            const [x, y] = [span(A), span(B)].sort((u, v) => u.from - v.from || u.to - v.to);
+            const apart = x.to <= y.from && !(x.from === x.to && y.from === y.to && x.from === y.from);
+            if (eq(O, A)) out.push(...B);
+            else if (eq(O, B) || eq(A, B)) out.push(...A);
+            else if (apart) out.push(...O.slice(0, x.from), ...x.lines, ...O.slice(x.to, y.from), ...y.lines, ...O.slice(y.to));
+            else {
+                clashes.push(1);
+                const gap = A.at(-1)?.s.trim() && B[0]?.s.trim() ? [{ s: '', a: [], nl: 'ai' }] : [];
+                out.push(...A, ...gap, ...B);
+            }
+            [i, a, b] = [k, ka, kb];
+            if (k >= o.length) break;
+        }
+        const s = out.map((l) => l.s).join('\n');
+        const authors = out.flatMap((l, j) => (j < out.length - 1 ? [...l.a, l.nl ?? 'ai'] : l.a));
+        return fromChars(s, authors);
     }
 
     // a group's paragraphs (keys p1, p2…) are a list without marking when the page has two or more of them in
@@ -444,7 +559,7 @@ const Slop = (() => {
         return out;
     }
 
-    const core = { BUILTIN, plain, applyEdit, readOf, editRead, readSpan, restyle, paragraphSpans, splice, reslop, unslop, assign, overlay, reattribute, runs, readable, render, makeup, share, percent, repeats, rebase, listsIn, wordsOf, paragraphsOf, vars };
+    const core = { BUILTIN, plain, applyEdit, readOf, editRead, readSpan, restyle, paragraphSpans, blocksOf, splice, reslop, unslop, assign, overlay, reattribute, runs, readable, render, makeup, share, percent, repeats, rebase, mergeLines, listsIn, wordsOf, paragraphsOf, vars };
     if (typeof document === 'undefined') return core; // Node (the CLI and the tests) only needs the format
 
     /* ---------- the block ---------- */
@@ -531,7 +646,15 @@ const Slop = (() => {
     const asSet = (h) => { shape ??= document.createElement('template'); shape.innerHTML = h; return shape.innerHTML; };
     function fillOne(el) {
         const local = el.dataset.slopVars ? JSON.parse(el.dataset.slopVars) : undefined;
-        if (el.dataset.slop) {
+        if (el.dataset.slop && isMd(el)) {
+            const value = get(el.dataset.slop);
+            blocks(el, blocksOf(value, live.on).map((b) => ({
+                tag: b.tag,
+                open: isOpen(el),
+                h: (isOpen(el) && b.s > b.at ? `<span data-slop-mark="">${render(slice(value, b.at, b.s), local)}</span>` : '') + render(slice(value, b.s, b.e), local),
+            })));
+            el.classList.toggle('slop-empty', !plain(value).trim());
+        } else if (el.dataset.slop) {
             const value = get(el.dataset.slop);
             const parts = !SPLITS.test(el.tagName) ? [value] : live.on ? paragraphSpans(value, true).map(([s, e]) => slice(value, s, e)) : paragraphsOf(value);
             const h = render(parts[0], local);
@@ -563,6 +686,40 @@ const Slop = (() => {
         });
         if (copies.length) spills.set(el, copies); else spills.delete(el);
     }
+    // an element with data-slop-md shows its text as markdown blocks: each paragraph in an element of its own inside it,
+    // a heading (# to ######), a quote (>) or a <p>, with the mark left out of its words. Those are its copies, as a
+    // <p>'s paragraphs after the first are; one whose tag changed is made again
+    const isMd = (x) => x.hasAttribute('data-slop-md');
+    // while it's typed into, its blocks show their marks, so they can be changed ("## " to "### ", or taken out)
+    const mdOpen = { owner: null };
+    const isOpen = (el) => live.on && mdOpen.owner === el;
+    const drawnOpen = new WeakSet(); // the block drawn with its mark: where its words start, until it's drawn again
+    function blocks(el, parts) {
+        const copies = spills.get(el) ?? [];
+        while (copies.length > parts.length) copies.pop().remove();
+        parts.forEach(({ tag, h: html, open }, i) => {
+            let h = html;
+            let c = copies[i];
+            if (c?.tagName !== tag) {
+                const n = document.createElement(tag);
+                n.dataset.slopMore = el.dataset.slop;
+                ownerOf.set(n, el);
+                if (c) c.replaceWith(n);
+                c = copies[i] = n;
+            }
+            // an empty block holds a line open for the caret while it's typed into, as editors' empty paragraphs do
+            if (!h && live.on) h = '<br data-slop-end="">';
+            if (c.innerHTML !== asSet(h)) c.innerHTML = h;
+            if (open) drawnOpen.add(c); else drawnOpen.delete(c);
+            if (i ? copies[i - 1].nextSibling !== c : el.firstChild !== c) (i ? copies[i - 1].after(c) : el.prepend(c));
+        });
+        [...el.childNodes].forEach((n) => { if (!copies.includes(n)) n.remove(); });
+        spills.set(el, copies);
+    }
+    // the elements a text's paragraphs are in, in order, and where each one's words are in its plain text: [[s, e)]
+    const shownIn = (owner) => (isMd(owner) ? spills.get(owner) ?? [] : [owner, ...(spills.get(owner) ?? [])]);
+    const spansIn = (owner, value) => (isMd(owner) ? blocksOf(value, true).map((b, j) => [drawnOpen.has(shownIn(owner)[j]) ? b.at : b.s, b.e])
+        : SPLITS.test(owner.tagName) ? paragraphSpans(value, true) : [[0, plain(value).length]]);
     // a list: an element with data-slop-list="group" shows the group's paragraphs (p1, p2, …), in order, each in a copy
     // of the first. The group's other texts (a title, a caption) and the element's other children stay where they
     // are. (With data-slop-list-ref, the page draws them itself.) Either way, the editor can add and remove paragraphs
@@ -1014,7 +1171,7 @@ const Slop = (() => {
             if (!u.typed) render();
             if (u.at) putBack(u.at, was);
             else if (kept?.x?.isConnected) {
-                kept.x.focus({ preventScroll: true });
+                focusOn(kept.x, { preventScroll: true });
                 const n = domWords(kept.x).length;
                 if (kept.sel) caret(kept.x, Math.min(kept.sel[0], n), Math.min(kept.sel[1], n));
             } else if (kept?.path) {
@@ -1049,12 +1206,13 @@ const Slop = (() => {
             }
             if (!x) return;
             // on the page: the paragraph it's in, and how far into its words
-            const spans = SPLITS.test(x.tagName) ? paragraphSpans(value, true) : [[0, plain(value).length]];
+            const spans = spansIn(x, value);
             const j = Math.max(0, spans.findIndex(([, b]) => s <= b));
             const y = shownAt(x, j) ?? x;
+            if (!hostOf(y).isContentEditable) return;
             const { at } = readOf(value);
             const k = (n) => at.filter((m) => m >= spans[j][0] && m < Math.min(n, spans[j][1])).length;
-            if (document.activeElement !== y) y.focus();
+            focusOn(y);
             caret(y, k(s), k(e));
             paintFloat();
         }
@@ -1063,9 +1221,10 @@ const Slop = (() => {
            sit by its name, and puts the switch at the end (c.pie, c.toggle). Switched back on, a switch takes back only
            what it approved, where the words are still as it left them, so what was approved before stays approved; with
            none of that left, it makes every approved word slop again. `id` names the switch, `what` (a string or a
-           function) the texts, and `scope` (a function) says in its tooltip what it covers */
+           function) the texts, and `scope` (a function) says in its tooltip what it covers. `range` (a function giving
+           [start, end) of the plain text) narrows it to part of its one text: a section of a data-slop-md text */
         const approvals = new Map(); // path → {by, was, now}: the last switch that approved it, and the text before and after
-        function control(paths, what, { after, id = what, scope } = {}) {
+        function control(paths, what, { after, id = what, scope, range } = {}) {
             const c = el('span', 'sp-ctl', '<span class="sp-pie" role="img"></span>'
                 + '<button type="button" class="sp-toggle" role="switch"><span class="sp-switch" aria-hidden="true"></span>slop</button>');
             const toggle = c.querySelector('.sp-toggle');
@@ -1074,13 +1233,16 @@ const Slop = (() => {
                 const on = toggle.getAttribute('aria-checked') === 'true';
                 const ps = paths();
                 const name = typeof what === 'function' ? what() : what;
-                const mine = on ? [] : ps.filter((p) => approvals.get(p)?.by === id && approvals.get(p).now === JSON.stringify(get(p)));
+                const by = typeof id === 'function' ? id() : id;
+                const rg = range?.();
+                const within = (v, fn) => (rg ? splice(v, rg[0], rg[1], fn(slice(v, rg[0], rg[1]))) : fn(v));
+                const mine = on ? [] : ps.filter((p) => approvals.get(p)?.by === by && approvals.get(p).now === JSON.stringify(get(p)));
                 const done = withUndo(on ? `Approved ${name}` : `Back to slop: ${name}`, () => ps.forEach((p) => {
                     const was = get(p);
                     if (on) {
-                        set(p, unslop(was));
-                        if (JSON.stringify(get(p)) !== JSON.stringify(was)) approvals.set(p, { by: id, was, now: JSON.stringify(get(p)) });
-                    } else if (!mine.length) set(p, reslop(was));
+                        set(p, within(was, unslop));
+                        if (JSON.stringify(get(p)) !== JSON.stringify(was)) approvals.set(p, { by, was, now: JSON.stringify(get(p)) });
+                    } else if (!mine.length) set(p, within(was, reslop));
                     else if (mine.includes(p)) set(p, approvals.get(p).was);
                 }));
                 if (done) after?.(on);
@@ -1089,11 +1251,13 @@ const Slop = (() => {
             c.toggle = toggle;
             c.paths = paths;
             c.scope = scope;
+            c.range = range;
             controls.push({ el: c, paths });
             return c;
         }
         function paintControl({ el: c, paths }, cats) {
-            const m = makeup(paths().map((p) => valueAt(text, p) ?? '')); // a text just taken out is painted once more
+            const rg = c.range?.();
+            const m = makeup(paths().map((p) => valueAt(text, p) ?? '').map((v) => (rg ? slice(v, rg[0], rg[1]) : v))); // a text just taken out is painted once more
             const { pie } = c;
             pie.style.background = gradient(m, cats);
             pie.title = breakdown(m, cats);
@@ -1622,7 +1786,7 @@ const Slop = (() => {
                     let [s, e, n] = selOf(input);
                     const at = markedIn(input, paths[0], [s, e]);
                     const whole = s === e;
-                    if (whole) [s, e] = [0, n];
+                    if (whole) [s, e] = mdSection(input)?.range ?? [0, n];
                     withUndo(`Marked ${whole ? 'the text' : 'the selection'} as ${cat.label}`, () => paths.forEach((p) => set(p, assign(get(p), s, e, cat.id))), at);
                 });
                 assignEl.append(b);
@@ -1646,7 +1810,7 @@ const Slop = (() => {
                 const [name, desc] = form.querySelectorAll('input');
                 plus.replaceWith(form);
                 name.focus();
-                const back = () => { showAssign(wrap, input, paths); input.focus(); if (input.setSelectionRange) input.setSelectionRange(s, e); };
+                const back = () => { showAssign(wrap, input, paths); focusOn(input); if (input.setSelectionRange) input.setSelectionRange(s, e); };
                 const add = () => {
                     const label = name.value.trim();
                     if (!label) { name.focus(); return; }
@@ -1676,7 +1840,24 @@ const Slop = (() => {
         // while a selection is being dragged out too, so the row doesn't change under the pointer once it's let go
         document.addEventListener('selectionchange', () => {
             const a = document.activeElement;
-            if ((a?.tagName === 'TEXTAREA' && assignEl.parentNode?.contains(a)) || (a === liveEl && assignEl.parentNode === float)) assignLabel(a);
+            if (a && isMd(a) && a.isContentEditable && liveEl) {
+                // a caret between blocks goes into one; the row moves to the block it's in
+                const sel = getSelection();
+                if (sel.isCollapsed && sel.anchorNode === a) {
+                    const all = shownIn(a);
+                    const y = all[Math.min(sel.anchorOffset, all.length - 1)];
+                    if (y) caret(y, sel.anchorOffset < all.length ? 0 : domWords(y).length);
+                    return;
+                }
+                const y = blockAt(a);
+                if (y && y !== liveEl) {
+                    const was = mdSection(liveEl)?.from;
+                    liveEl = y;
+                    if (mdSection(y)?.from !== was) numbers();
+                    paintFloat();
+                }
+            }
+            if ((a?.tagName === 'TEXTAREA' && assignEl.parentNode?.contains(a)) || (a && liveOf(a) === liveEl && assignEl.parentNode === float)) assignLabel(liveEl ?? a);
         });
 
         /* copying a text's words keeps who wrote them: pasted into a text (here, or in another page's editor), they keep
@@ -2201,8 +2382,54 @@ const Slop = (() => {
         const float = el('div', 'slop-float slop-on');
         float.hidden = true;
         document.body.append(float);
-        const canLive = (x) => !x.closest('.slop-panel, .slop-float, button, select, label, [data-slop-ref]') && (x.dataset.slop || x.dataset.slopMore);
-        const liveOf = (t) => (!aside.hidden ? t?.closest?.('[contenteditable="true"][data-slop], [contenteditable="true"][data-slop-more]') : null);
+        // a data-slop-md text is typed into as one box: the element takes the typing, and the block the caret is in stands
+        // for it wherever a paragraph's element would
+        const canLive = (x) => !x.closest('.slop-panel, .slop-float, button, select, label, [data-slop-ref]') && (x.dataset.slop || (x.dataset.slopMore && !isMd(ownerOf.get(x) ?? x)));
+        const liveOf = (t) => {
+            const x = !aside.hidden ? t?.closest?.('[contenteditable="true"][data-slop], [contenteditable="true"][data-slop-more]') : null;
+            return x && isMd(x) ? blockAt(x) ?? null : x;
+        };
+        // the element that takes the typing (a block's is its data-slop-md text), focused
+        const hostOf = (x) => x.closest?.('[contenteditable="true"]') ?? x;
+        const focusOn = (x, opts) => { const h = hostOf(x); if (document.activeElement !== h) h.focus(opts); };
+        // where a point is in a data-slop-md text: [its block, how far into the block's words]
+        function pointIn(owner, node, offset) {
+            const all = shownIn(owner);
+            if (!all.length) return null;
+            if (node === owner) return offset < all.length ? [offset, 0] : [all.length - 1, domWords(all.at(-1)).length];
+            const j = all.findIndex((y) => y.contains(node));
+            return j < 0 ? null : [j, indexAt(all[j], node, offset)];
+        }
+        // the selection in one, start first: [[j, k], [j, k]]
+        function mdSel(owner) {
+            const sel = getSelection();
+            if (!sel.rangeCount) return null;
+            const r = sel.getRangeAt(0);
+            const a = pointIn(owner, r.startContainer, r.startOffset);
+            const b = pointIn(owner, r.endContainer, r.endOffset);
+            return a && b ? [a, b] : null;
+        }
+        const blockAt = (owner) => shownIn(owner)[mdSel(owner)?.[1][0] ?? 0];
+        // a selection that isn't inside one block, or is held by the element itself (as ⌘A's is)
+        function across(owner) {
+            const m = mdSel(owner);
+            const r = m && getSelection().getRangeAt(0);
+            return m && (m[0][0] !== m[1][0] || r.startContainer === owner || r.endContainer === owner) ? m : null;
+        }
+        // a point in a block, as a place in the text's plain text
+        function plainAt(owner, [j, k]) {
+            const sp = spot(shownIn(owner)[j]);
+            return sp.s + (k ? readSpan(sp.part, 0, k)[1] : 0);
+        }
+        // the selection across blocks replaced with what's typed (mine), as one edit
+        function replaceAcross(owner, [from, to], words, raw) {
+            const path = owner.dataset.slop;
+            const s = plainAt(owner, from);
+            const e = plainAt(owner, to);
+            const typed = raw ? words.replace(/\{/g, '\\{') : words.replace(/[\\*`[\]{]/g, '\\$&');
+            put(path, splice(get(path), s, e, fromChars(typed, new Array(typed.length).fill('me'))), owner, from[0], from[1]);
+            putBack({ path, where: 'page', owner, sel: [s + typed.length, s + typed.length] });
+        }
         function liven() {
             const on = !aside.hidden;
             document.querySelectorAll('[data-slop], [data-slop-more]').forEach((x) => {
@@ -2232,13 +2459,13 @@ const Slop = (() => {
             if (!owner) return null;
             const path = owner.dataset.slop;
             const value = get(path);
-            const spans = SPLITS.test(owner.tagName) ? paragraphSpans(value, true) : [[0, plain(value).length]];
-            const j = x === owner ? 0 : (spills.get(owner) ?? []).indexOf(x) + 1;
+            const spans = spansIn(owner, value);
+            const j = shownIn(owner).indexOf(x);
             if (!spans[j]) return null;
             const [s, e] = spans[j];
             return { path, owner, j, s, e, value, spans, part: slice(value, s, e) };
         }
-        const shownAt = (owner, j) => (j ? spills.get(owner)?.[j - 1] : owner);
+        const shownAt = (owner, j) => shownIn(owner)[j];
 
         // the words an element shows, as readOf has them: a {name} is one character, a <br> a line break
         function domWords(root) {
@@ -2246,7 +2473,7 @@ const Slop = (() => {
             const walk = (n) => {
                 if (n.nodeType === 3) out += n.data.replace(/ /g, ' ');
                 else if (n.nodeType === 1 && n.hasAttribute('data-slop-v')) out += OBJ;
-                else if (n.nodeName === 'BR') out += '\n';
+                else if (n.nodeName === 'BR') { if (!n.hasAttribute('data-slop-end')) out += '\n'; }
                 else n.childNodes.forEach(walk);
             };
             root.childNodes.forEach(walk);
@@ -2282,6 +2509,8 @@ const Slop = (() => {
                 if (x.nodeType === 3) {
                     if (k <= n + x.length) { at = [x, k - n]; return; }
                     n += x.length;
+                } else if (x.nodeType === 1 && x.hasAttribute('data-slop-end')) {
+                    // the placeholder after a last line break isn't a character
                 } else if (x.nodeType === 1 && (x.hasAttribute('data-slop-v') || x.nodeName === 'BR')) {
                     if (k === n) { at = [x.parentNode, [...x.parentNode.childNodes].indexOf(x)]; return; }
                     n++;
@@ -2294,6 +2523,9 @@ const Slop = (() => {
         // the selection in source terms, for "Mark as": [start, end, length] of the whole text's plain text
         function selOf(x) {
             if (x.tagName === 'TEXTAREA') return [x.selectionStart, x.selectionEnd, x.value.length];
+            const h = hostOf(x);
+            const m = isMd(h) && mdSel(h);
+            if (m) return [plainAt(h, m[0]), plainAt(h, m[1]), plain(get(h.dataset.slop)).length];
             const sp = spot(x);
             const [a, b] = selIn(x) ?? [0, 0];
             if (!sp) return [0, 0, 0];
@@ -2318,9 +2550,9 @@ const Slop = (() => {
                 grow(f.input);
             });
             touched();
-            const x = shownAt(owner, j) ?? shownAt(owner, Math.max(0, (spills.get(owner)?.length ?? 0)));
+            const x = shownAt(owner, j) ?? shownIn(owner).at(-1);
             if (!x) return;
-            if (document.activeElement !== x) x.focus({ preventScroll: true });
+            focusOn(x, { preventScroll: true });
             const n = domWords(x).length;
             caret(x, Math.min(at, n), Math.min(to, n));
             paintFloat();
@@ -2346,16 +2578,24 @@ const Slop = (() => {
             }
             const typed = now.slice(a, now.length - (before.length - b)).replaceAll(OBJ, '');
             replaced = null;
-            commit(sp, splice(sp.value, sp.s, sp.e, editRead(sp.part, a, b, typed)), sp.j, at, true);
+            const part = editRead(sp.part, a, b, typed);
+            commit(sp, splice(sp.value, sp.s, sp.e, part), sp.j, at, true);
+            // in data-slop-md, a line typed into a heading ("## ") is a block of its own: the caret follows it
+            if (isMd(sp.owner)) {
+                const to = sp.s + (at ? readSpan(part, 0, at)[1] : 0);
+                putBack({ path: sp.path, where: 'page', owner: sp.owner, sel: [to, to] });
+            }
         }
         // ⌘B, ⌘I, ⌘E (code) and ⌘K (a link) on the selection: its words stay, written again with the markup
         function format(x, how) {
+            if (isMd(hostOf(x)) && across(hostOf(x))) { status('Select words in one paragraph'); return; }
             const sp = spot(x);
             const [a, b] = selIn(x) ?? [0, 0];
             if (!sp || a === b) { status('Select some words first'); return; }
             commit(sp, splice(sp.value, sp.s, sp.e, restyle(sp.part, a, b, how)), sp.j, a, false, b);
         }
         function linkAt(x) {
+            if (isMd(hostOf(x)) && across(hostOf(x))) { status('Select words in one paragraph'); return; }
             const sp = spot(x);
             const [a, b] = selIn(x) ?? [0, 0];
             if (!sp || a === b) { status('Select some words first'); return; }
@@ -2369,12 +2609,12 @@ const Slop = (() => {
             float.append(form);
             const input = form.querySelector('input');
             input.focus();
-            const back = () => { form.remove(); x.focus(); caret(x, a, b); };
+            const back = () => { form.remove(); focusOn(x); caret(x, a, b); };
             const go = () => {
                 const href = input.value.trim();
                 form.remove();
                 if (!href) { back(); return; }
-                x.focus();
+                focusOn(x);
                 caret(x, a, b);
                 format(x, { link: { href: /^[a-z][\w+.-]*:|^[/#?.]/i.test(href) ? href : `https://${href}` } });
             };
@@ -2382,15 +2622,35 @@ const Slop = (() => {
             form.querySelector('.sp-newcat-add').addEventListener('click', go);
             form.querySelector('.sp-newcat-x').addEventListener('click', back);
         }
-        // typing that isn't left to the browser: a new paragraph, a line break, joining paragraphs, formatting
-        function typeAt(x, words) {
-            const sp = spot(x);
-            const [a, b] = selIn(x) ?? [0, 0];
-            commit(sp, splice(sp.value, sp.s, sp.e, editRead(sp.part, a, b, words)), sp.j, a + words.length);
+        // Enter: a line break, as in the text's box. Where that leaves a blank line (Enter twice), the paragraph splits
+        // there, in a <p>, <li>, <dd> or data-slop-md, and the caret goes to the start of the new one. At a paragraph's
+        // start, it puts an empty one before it
+        function breakLine(sp, splits) {
+            const [a, b] = replaced ?? [0, 0];
+            // in data-slop-md, the paragraph starts before its mark, and the caret in or right after a shown mark is at its start too
+            const blk = isMd(sp.owner) ? blocksOf(sp.value, true)[sp.j] : null;
+            const start = blk ? blk.at : sp.s;
+            const first = splits && a === b && a <= (blk && sp.s === blk.at ? blk.s - blk.at : 0);
+            const part = editRead(sp.part, a, b, '\n');
+            const next = first ? splice(sp.value, start, start, fromChars('\n\n', ['me', 'me'])) : splice(sp.value, sp.s, sp.e, part);
+            const at = first ? sp.s + 2 + (a ? readSpan(sp.part, 0, a)[1] : 0) : sp.s + readSpan(part, 0, a + 1)[1];
+            commit(sp, next, sp.j, a + 1);
+            putBack({ path: sp.path, where: 'page', owner: sp.owner, sel: [at, at] });
         }
         document.addEventListener('beforeinput', (e) => {
             const x = liveOf(e.target);
             if (!x) return;
+            const host = hostOf(x);
+            const m = isMd(host) && across(host);
+            if (m) {
+                e.preventDefault();
+                const t = e.inputType;
+                if (/^history/.test(t)) step(t === 'historyUndo');
+                else if (/^insert(Text|ReplacementText)$/.test(t)) replaceAcross(host, m, e.data ?? e.dataTransfer?.getData('text/plain') ?? '');
+                else if (/^insert(Paragraph|LineBreak)$/.test(t)) replaceAcross(host, m, '\n');
+                else if (/^delete/.test(t)) replaceAcross(host, m, '');
+                return;
+            }
             replaced = selIn(x);
             const t = e.inputType;
             const sp = spot(x);
@@ -2406,19 +2666,13 @@ const Slop = (() => {
             }
             if (t === 'insertParagraph' || t === 'insertLineBreak') {
                 e.preventDefault();
-                if (t === 'insertParagraph' && SPLITS.test(sp.owner.tagName)) {
-                    // a new paragraph: the words after the caret move to the element after this one
-                    const [a, b] = replaced ?? [0, 0];
-                    const part = editRead(sp.part, a, b, '');
-                    const [s] = readSpan(part, a, a);
-                    const next = splice(sp.value, sp.s, sp.e, fromChars(`${plain(part).slice(0, s)}\n\n${plain(part).slice(s)}`,
-                        [...authorsByChar(part).slice(0, s), 'me', 'me', ...authorsByChar(part).slice(s)]));
-                    commit(sp, next, sp.j + 1, 0);
-                } else if (long) typeAt(x, '\n');
+                const splits = SPLITS.test(sp.owner.tagName) || isMd(sp.owner);
+                if (long || splits) breakLine(sp, splits);
                 return;
             }
             const [a, b] = replaced ?? [0, 0];
             // backspace at the start of a paragraph joins it to the one before; delete at its end, to the one after
+            // (in data-slop-md, the mark of the one after goes)
             const join = a === b && ((t === 'deleteContentBackward' && a === 0 && sp.j > 0) || (t === 'deleteContentForward' && a === readOf(sp.part).words.length && sp.j < sp.spans.length - 1));
             if (join) {
                 e.preventDefault();
@@ -2436,8 +2690,20 @@ const Slop = (() => {
             e.preventDefault();
             const sp = spot(x);
             const pasted = pastedIn(e);
-            const words = pasted?.words ?? (e.clipboardData?.getData('text/plain') ?? '').replace(/\r\n?/g, '\n');
+            let words = pasted?.words ?? (e.clipboardData?.getData('text/plain') ?? '').replace(/\r\n?/g, '\n');
+            const m = isMd(hostOf(x)) && across(hostOf(x));
+            if (m) { replaceAcross(hostOf(x), m, words, !pasted); return; }
             const [a, b] = selIn(x) ?? [0, 0];
+            if (isMd(sp.owner) && !pasted) {
+                // markdown: its marks are markup
+                words = words.replace(/\{/g, '\\{');
+                const tail = plain(sp.value).length - sp.s - readSpan(sp.part, a, b)[1];
+                const next = splice(sp.value, sp.s, sp.e, editRead(sp.part, a, b, words, 'me', true));
+                commit(sp, next, sp.j, a);
+                const end = plain(next).length - tail;
+                putBack({ path: sp.path, where: 'page', owner: sp.owner, sel: [end, end] });
+                return;
+            }
             let part = editRead(sp.part, a, b, words, pasted ? '\u0000' : 'me');
             if (pasted) {
                 // copied from a text: each letter keeps its author (and an escape takes its letter's)
@@ -2456,7 +2722,8 @@ const Slop = (() => {
             if ((e.metaKey || e.ctrlKey) && !e.altKey && style) { e.preventDefault(); format(x, { [style]: true }); return; }
             if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); linkAt(x); return; }
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'u') { e.preventDefault(); return; }
-            if (e.key === 'Escape') x.blur();
+            if (e.key === 'Escape') hostOf(x).blur();
+            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') return; // the editor's own Save
             e.stopPropagation(); // the page's own shortcuts stay out of the typing
         }, true);
         // the page's own handlers stay out of a click into a text, and a link in it isn't followed
@@ -2465,11 +2732,39 @@ const Slop = (() => {
             e.stopPropagation();
             if (type === 'click' && e.target.closest('a')) e.preventDefault();
         }, true));
+        // a data-slop-md text opens when it's typed into: once the click has put the caret, its blocks are drawn with their
+        // marks, and the selection moves on by its blocks' marks. The one open before closes
+        function openMd(x) {
+            const h = x ? hostOf(x) : null;
+            const to = h && isMd(h) ? h : null;
+            if (mdOpen.owner === to) return;
+            const was = mdOpen.owner;
+            mdOpen.owner = to;
+            requestAnimationFrame(() => {
+                if (was && was !== mdOpen.owner) fillOne(was);
+                if (!to || mdOpen.owner !== to || document.activeElement !== to) return;
+                const m = mdSel(to);
+                // blocks drawn with their marks already (one whose tag just changed) have the caret where it should be
+                const shown = shownIn(to).map((y) => drawnOpen.has(y));
+                fillOne(to);
+                if (!m) return;
+                const bs = blocksOf(get(to.dataset.slop), true);
+                const [from, upto] = m.map(([j, k]) => [j, k + (shown[j] || !bs[j] ? 0 : bs[j].s - bs[j].at)]);
+                const all = shownIn(to);
+                const r = document.createRange();
+                r.setStart(...pointAt(all[from[0]], from[1]));
+                r.setEnd(...pointAt(all[upto[0]], upto[1]));
+                getSelection().removeAllRanges();
+                getSelection().addRange(r);
+                paintFloat();
+            });
+        }
         document.addEventListener('focusin', (e) => {
             const x = liveOf(e.target);
+            if (x) openMd(x);
             // the caret is in my color, as what's typed will be, not in the color of the words it's in. caret-color's
             // currentColor would be the words' own, so it's set here: my category's color, or the element's ink
-            if (x) x.style.caretColor = colorOf('me', 0) ?? getComputedStyle(x).color;
+            if (x) hostOf(x).style.caretColor = colorOf('me', 0) ?? getComputedStyle(x).color;
             if (!x || x === liveEl) return;
             liveEl = x;
             const sp = spot(x);
@@ -2477,11 +2772,16 @@ const Slop = (() => {
             document.querySelectorAll('.slop-focus, .slop-copy').forEach((y) => y.classList.remove('slop-focus', 'slop-copy'));
             elementsOf(sp.path).forEach((y) => y.classList.add('slop-focus'));
             float.innerHTML = '';
-            // a heading's switch covers its section
+            // a heading's switch covers its section; in a data-slop-md text, the section the caret is in
             const { owner, path } = sp;
             const paths = () => (rankOf(owner) ? sectionUnder(owner) : [path]);
             const under = () => paths().length - 1;
-            floatCtl = control(paths, () => `"${where(path)}"${under() ? ` and ${count(under(), 'text')} under it` : ''}`, {
+            const sec = () => mdSection(liveEl);
+            floatCtl = isMd(owner) ? control(paths, () => (sec()?.title ? `"${sec().title}"` : `"${where(path)}"`), {
+                id: () => `md:${path}:${sec()?.from}`,
+                scope: () => (sec()?.title ? 'This section' : sec()?.to < blocksOf(get(path), true).length ? 'Up to the first heading' : 'The whole text'),
+                range: () => sec()?.range ?? [0, plain(get(path)).length],
+            }) : control(paths, () => `"${where(path)}"${under() ? ` and ${count(under(), 'text')} under it` : ''}`, {
                 id: `${rankOf(owner) ? 'section' : 'text'}:${path}`,
                 scope: rankOf(owner) ? () => `This heading and ${count(under(), 'text')} under it` : null,
             });
@@ -2520,7 +2820,25 @@ const Slop = (() => {
             }
             return out;
         }
+        // in a data-slop-md text, the section a block is in: from the heading before it to the next heading as big or
+        // bigger, or from the text's start to its first heading. {from, to} (blocks), range ([s, e) of the plain text), title
+        function mdSection(y) {
+            const owner = y?.nodeType === 1 && ownerOf.get(y);
+            if (!owner || !isMd(owner)) return null;
+            const value = get(owner.dataset.slop);
+            const bs = blocksOf(value, true);
+            const j = shownIn(owner).indexOf(y);
+            if (j < 0 || !bs[j]) return null;
+            const rank = (b) => (/^H\d$/.test(b.tag) ? +b.tag[1] : 0);
+            let from = j;
+            while (from > 0 && !rank(bs[from])) from--;
+            const r = rank(bs[from]);
+            let to = from + 1;
+            while (to < bs.length && !(rank(bs[to]) && (!r || rank(bs[to]) <= r))) to++;
+            return { owner, from, to, range: [bs[from].at, bs[to - 1].e], title: r ? readable(slice(value, bs[from].s, bs[from].e)) : '' };
+        }
         function hideFloat() {
+            openMd(null);
             liveEl = null;
             floatCtl = null;
             float.hidden = true;
@@ -2529,10 +2847,14 @@ const Slop = (() => {
         // above the text, or under it when there's no room
         function paintFloat() {
             if (!liveEl || float.hidden) return;
-            const r = liveEl.getBoundingClientRect();
+            // over a data-slop-md text's whole box, wherever the caret is in it; while the box's top is scrolled away, at the
+            // screen's top, as long as the box is in view
+            const box = hostOf(liveEl);
+            const r = box.getBoundingClientRect();
             const h = float.offsetHeight;
             const w = float.offsetWidth;
-            const top = r.top - h - 10 > 8 ? r.top - h - 10 : r.bottom + 10;
+            const top = box !== liveEl ? Math.min(Math.max(8, r.top - h - 10), r.bottom - h)
+                : r.top - h - 10 > 8 ? r.top - h - 10 : r.bottom + 10;
             float.style.top = `${Math.round(top)}px`;
             float.style.left = `${Math.round(Math.min(Math.max(8, r.left), innerWidth - w - 8))}px`;
         }
@@ -2586,7 +2908,8 @@ const Slop = (() => {
             try {
                 const res = await fetch('/__slop', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
                 const out = await res.text();
-                if (res.status === 409) { stale = true; throw new Error(out); }
+                // with the file's changes coming in (`fromFile`), they're merged in first and the next save goes through
+                if (res.status === 409) { if (!listening) stale = true; throw new Error(listening ? 'the file changed. Its changes are merged in: save again' : out); }
                 if (!res.ok) throw new Error(out || res.statusText);
                 text.version = Number(out);
                 saved = { ...JSON.parse(body), version: text.version };
@@ -2597,9 +2920,67 @@ const Slop = (() => {
             } finally {
                 busy = false;
                 numbers();
+                if (later) { const t = later; later = null; fromFile(t); }
             }
         }
         saveBtn.addEventListener('click', save);
+
+        // under `slop-editor edit`, the file's block whenever it changes some other way (an agent writing in it), merged
+        // into the editor's: text by text where one side changed it (`rebase`), line by line where both did
+        // (`mergeLines`), as one step of ⌘Z. The caret stays where it was in the words
+        let listening = false; // the file's changes are coming in
+        let later = null; // a change that came during a save, merged after it
+        function fromFile(theirs) {
+            if (!theirs || typeof theirs.version !== 'number' || JSON.stringify(theirs) === JSON.stringify(saved)) return;
+            if (busy) { later = theirs; return; }
+            const a = document.activeElement;
+            const x = liveOf(a);
+            const sp = x && spot(x);
+            const at = sp ? { path: sp.path, owner: sp.owner, sel: selOf(x) } : a?.tagName === 'TEXTAREA' && body.contains(a) ? { path: a.closest('.sp-field')?.dataset.path, sel: [a.selectionStart, a.selectionEnd] } : null;
+            const before = JSON.parse(JSON.stringify(text));
+            const clashes = [];
+            noted = false;
+            const did = track(() => { text = rebase(saved, text, theirs, (b, m, t) => mergeLines(b, m, t, clashes)); }, { what: 'Changes from the file' });
+            text.version = theirs.version;
+            saved = JSON.parse(JSON.stringify(theirs));
+            stale = false;
+            applyColors();
+            fill();
+            liven();
+            touched();
+            render();
+            if (at?.path) {
+                // a position in the words before, in the words now: after a change before it, moved with it
+                const was = plain(valueAt(before, at.path) ?? '');
+                const now = plain(valueAt(text, at.path) ?? '');
+                let pre = 0;
+                let end = 0;
+                while (pre < was.length && pre < now.length && was[pre] === now[pre]) pre++;
+                while (end < was.length - pre && end < now.length - pre && was[was.length - 1 - end] === now[now.length - 1 - end]) end++;
+                const move = (k) => (k <= pre ? k : k >= was.length - end ? k + now.length - was.length : now.length - end);
+                const sel = [move(at.sel[0]), move(at.sel[1])];
+                if (sp) putBack({ path: at.path, where: 'page', owner: at.owner, sel });
+                else {
+                    const box = boxOf(at.path)?.input;
+                    box?.focus({ preventScroll: true });
+                    box?.setSelectionRange(...sel);
+                }
+            }
+            const n = [...new Set([...entries(before), ...entries()].map(([p]) => p))].filter((p) => JSON.stringify(valueAt(before, p)) !== JSON.stringify(valueAt(text, p))).length;
+            if (!did) return;
+            noted = true;
+            status(`The file changed${n ? `: ${count(n, 'text')} updated` : ''}${clashes.length ? '. Where you both changed the same lines, both are kept' : ''}`, '', { label: 'Undo', run: () => step(true) });
+        }
+        if (mode === 'file' && typeof EventSource === 'function') {
+            const events = new EventSource('/__slop/events');
+            events.onopen = () => { listening = true; };
+            events.onerror = () => { listening = events.readyState === EventSource.OPEN; };
+            events.onmessage = (e) => {
+                let theirs;
+                try { theirs = JSON.parse(e.data); } catch { return; }
+                fromFile(theirs);
+            };
+        }
         function touched() {
             numbers();
             changed();

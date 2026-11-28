@@ -292,6 +292,11 @@ html:not(.slop-editing) .slop-empty { display: none !important; }
 .slop-editing [data-slop]:hover, .slop-editing [data-slop-more]:hover { outline: 1px dashed color-mix(in srgb, var(--_accent) 60%, transparent); outline-offset: 3px; border-radius: 2px; }
 .slop-focus { outline: 2px solid var(--_accent) !important; outline-offset: 3px; border-radius: 2px; }
 .slop-copy { outline: 2px dashed var(--_accent) !important; outline-offset: 3px; border-radius: 2px; }
+/* a markdown text (data-slop-md) is one box, whatever blocks it's drawn in */
+.slop-editing [data-slop-md] > [data-slop-more]:hover, [data-slop-md] > .slop-focus { outline: none !important; }
+.slop-live [data-slop-md][contenteditable="true"], .slop-live [data-slop-md][contenteditable="true"]:focus { outline-offset: 8px; border-radius: 6px; }
+/* the mark of the block being typed into ("## "), shown so it can be changed */
+[data-slop-mark] { opacity: 0.45; }
 /* where a new paragraph would go, and what Remove would take */
 .slop-insert-after { position: relative; }
 .slop-insert-after::after { content: ""; position: absolute; left: 0; right: 0; top: calc(100% + 0.5em - 1px); border-top: 2px solid var(--_accent); pointer-events: none; }

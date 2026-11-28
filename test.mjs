@@ -27,6 +27,20 @@ test('typing over a selection makes what\'s typed mine, even a letter that match
     assert.equal(Slop.applyEdit(['The ', { me: 'c' }, ' sat.'], 'The cat sat.', 'The cat sat.'), 'The cat sat.');
 });
 
+test('markdown blocks: a heading or a quote by how a paragraph starts, its words after the mark', () => {
+    const v = '# Title\n\nWords.\n\n> Quote\n\n##No space\n\n###### ';
+    assert.deepEqual(Slop.blocksOf(v).map((b) => [b.tag, v.slice(b.s, b.e)]), [['H1', 'Title'], ['P', 'Words.'], ['BLOCKQUOTE', 'Quote'], ['P', '##No space'], ['H6', '']]);
+    assert.deepEqual(Slop.blocksOf(v)[0], { tag: 'H1', at: 0, s: 2, e: 7 });
+    // a heading's line is a block of its own without a blank line, as in markdown; other lines stay in their paragraph
+    const w = 'One\nTwo\n## Head\nThree';
+    assert.deepEqual(Slop.blocksOf(w).map((b) => [b.tag, w.slice(b.at, b.e)]), [['P', 'One\nTwo'], ['H2', '## Head'], ['P', 'Three']]);
+    // in an editor, each blank line more is an empty paragraph; for readers they're one gap
+    assert.deepEqual(Slop.paragraphSpans('A\n\n\n\nB', true), [[0, 1], [3, 3], [5, 6]]);
+    assert.deepEqual(Slop.paragraphSpans('A\n\n\n\nB'), [[0, 1], [5, 6]]);
+    // and an odd line break is the paragraph before's last line
+    assert.deepEqual(Slop.paragraphSpans('A\n\n\nB', true), [[0, 2], [4, 5]]);
+});
+
 test('an undo gives the restored words back to whoever wrote them', () => {
     const before = ['The ', { ok: 'cat' }, ' sat.'];
     const typed = Slop.applyEdit(before, 'The dog sat.');
@@ -99,6 +113,27 @@ test('rebase: a copy saved in the browser keeps its edits where the author didn\
     assert.deepEqual(Object.keys(out.a), ['t', 'p1', 'p3', 'p2', 'p4']);
     // a text the copy removed stays removed, unless the author changed it
     assert.deepEqual(Slop.rebase({ a: { x: '1', y: '2' } }, { a: {} }, { a: { x: '1', y: '3' } }), { a: { y: '3' } });
+});
+
+test('mergeLines: an agent\'s edit in the file and the editor\'s own, in one text', () => {
+    const base = '# Title\n\nOne.\n\nTwo.';
+    const mine = [{ me: '# My title' }, '\n\nOne.\n\nTwo.'];
+    const theirs = '# Title\n\nOne.\n\nTwo, longer.\n\nThree.';
+    // each side's lines where only it changed them, with their authors
+    assert.deepEqual(Slop.mergeLines(base, mine, theirs), [{ me: '# My title' }, '\n\nOne.\n\nTwo, longer.\n\nThree.']);
+    // both added at the end: both kept, mine first, a blank line between
+    const clashes = [];
+    assert.deepEqual(Slop.mergeLines('A.', ['A.\n\n', { me: 'Mine.' }], 'A.\n\nTheirs.', clashes), ['A.\n\n', { me: 'Mine.' }, '\n\nTheirs.']);
+    assert.equal(clashes.length, 1);
+    // the same change on both sides is no clash
+    const none = [];
+    assert.equal(Slop.mergeLines('A.', 'A.\nB.', 'A.\nB.', none), 'A.\nB.');
+    assert.equal(none.length, 0);
+    // an approval (authors only) is a change too
+    assert.deepEqual(Slop.mergeLines('A.\nB.', [{ ok: 'A.' }, '\nB.'], 'A.\nB, too.'), [{ ok: 'A.' }, '\nB, too.']);
+    // rebase with it: texts only one side changed are that side's
+    const out = Slop.rebase({ version: 1, a: { x: '1', y: 'Y.' } }, { version: 1, a: { x: [{ me: 'Mine.' }], y: 'Y.' } }, { version: 2, a: { x: '1', y: 'Y, by an agent.' } }, Slop.mergeLines);
+    assert.deepEqual(out, { version: 2, a: { x: [{ me: 'Mine.' }], y: 'Y, by an agent.' } });
 });
 
 test('lists without marking: a group\'s paragraphs in alike elements with one parent', () => {

@@ -17,7 +17,7 @@
 import http from 'node:http';
 import net from 'node:net';
 import { readFile, writeFile, rename, stat, readdir, mkdir } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, watchFile } from 'node:fs';
 import { spawn, execFile } from 'node:child_process';
 import path from 'node:path';
 import { markup } from './markup.mjs';
@@ -324,7 +324,9 @@ const TYPES = {
 };
 
 // POST /__slop takes the whole text block. Its `version` must be the file's current one (otherwise 409: the file
-// changed since the page loaded it), and every save bumps it. A GET answers "slop-editor": that's how the page knows
+// changed since the page loaded it), and every save bumps it. A GET answers "slop-editor": that's how the page knows.
+// GET /__slop/events streams the block (server-sent events) whenever the file's changes (a save, or an agent writing in
+// it), and once on connecting, so an open page merges it in instead of meeting a 409
 async function edit(file, { port, fixed, open }) {
     const root = path.dirname(file);
     const name = path.basename(file);
@@ -335,6 +337,17 @@ async function edit(file, { port, fixed, open }) {
     const asked = waiting(readBlock(html, name));
     if (asked.length) console.log(`Waiting for an agent to find: ${asked.map((c) => c.label).join(', ')}`);
     let queue = Promise.resolve(); // one save at a time
+    const listeners = new Set();
+    let sent = JSON.stringify(readBlock(html, name)); // the block as this server last wrote it or sent it
+    const tell = (res, block) => res.write(`data: ${block}\n\n`);
+    watchFile(file, { interval: 300 }, async () => {
+        let block;
+        try { block = JSON.stringify(readBlock(await readFile(file, 'utf8'), name)); } catch { return; } // mid-write, or not valid yet
+        if (block === sent) return;
+        sent = block;
+        console.log(`the file changed${listeners.size ? ': sent to the open page' : ''}`);
+        listeners.forEach((res) => tell(res, block));
+    });
     const save = (body) => {
         const run = queue.then(async () => {
             const text = JSON.parse(body);
@@ -345,9 +358,11 @@ async function edit(file, { port, fixed, open }) {
             const current = readBlock(html, name);
             if (text.version !== current.version) return [409, 'the file changed since this page loaded it. Reload the page (copy any unsaved edits first)'];
             const saved = { ...text, version: current.version + 1 };
+            sent = JSON.stringify(saved);
             const tmp = `${file}.saving`;
             await writeFile(tmp, html.replace(BLOCK, (_, a, __, b) => a + serialize(saved) + b));
             await rename(tmp, file);
+            listeners.forEach((res) => tell(res, sent)); // another tab on the page merges it in; this one has it
             return [200, String(saved.version)];
         });
         queue = run.catch(() => {});
@@ -359,6 +374,16 @@ async function edit(file, { port, fixed, open }) {
             res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' });
             res.end(body);
         };
+        if (url.pathname === '/__slop/events') {
+            let from = '/';
+            try { from = decodeURIComponent(new URL(req.headers.referer).pathname); } catch { /* no referer */ }
+            if (from !== '/' && from !== `/${name}`) return send(404, '');
+            res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+            try { tell(res, JSON.stringify(readBlock(await readFile(file, 'utf8'), name))); } catch { /* the next change */ }
+            listeners.add(res);
+            req.on('close', () => listeners.delete(res));
+            return;
+        }
         if (url.pathname === '/__slop') {
             // only the page being edited: another page in its folder would save its own block into this file
             let from = '/';
