@@ -20,6 +20,31 @@ test('markdown tables: a block of "|" lines, its cells\' words between the pipes
     assert.equal(Slop.blocksOf('| not a table |\nno delimiter')[0].tag, 'P');
 });
 
+test('markdown lists: "- ", "* ", "+ " or "1. " lines, from where a paragraph has one, a line without a mark in the item before', () => {
+    const v = '# General\n- one\n- two\n  more\n\nIntro\n- a\n1. b\n2. c\n\n3. Three\n\ntext\n2. not a list';
+    const tags = Slop.blocksOf(v).map((b) => [b.tag, v.slice(b.at, b.e), b.start]);
+    assert.deepEqual(tags, [
+        ['H1', '# General', undefined], ['UL', '- one\n- two\n  more', undefined], ['P', 'Intro', undefined], ['UL', '- a', undefined],
+        ['OL', '1. b\n2. c', 1], ['OL', '3. Three', 3], ['P', 'text\n2. not a list', undefined],
+    ]);
+    const ul = Slop.blocksOf(v)[1];
+    assert.deepEqual(Slop.itemsOf(v, ul.at, ul.e).map((x) => [v.slice(x.s, x.e), x.n]), [['one', null], ['two\n  more', null]]);
+    // a "* " starting a line is a mark, not italics; elsewhere a * still is
+    assert.equal(Slop.blocksOf('* star\n* **bold** too')[0].tag, 'UL');
+    assert.equal(Slop.readOf('* star *it*').words, '* star it');
+});
+
+test('blocks\' marks, list marks and a table\'s pipes aren\'t letters anyone wrote', () => {
+    const table = '| # | Step |\n|---|---|\n| 1 | Hi |';
+    assert.deepEqual(Slop.makeup([table]).counts, { ai: 8 }); // #, Step, 1, Hi
+    assert.deepEqual(Slop.makeup([table]).allWords, 4);
+    const m = Slop.makeup([[{ me: '## Title\n- one two\n1. three' }, '\n\n> A quote']]);
+    assert.deepEqual(m.counts, { me: 16, ai: 6 });
+    assert.equal(m.allWords, 6);
+    // without a block, nothing changes
+    assert.deepEqual(Slop.makeup(['Plain - words, 1. here']).counts, { ai: 18 });
+});
+
 test('an image reads as one character, and as its alt text', () => {
     const v = ['See ', { me: '![a cube](shots/1.png)' }, ' here'];
     assert.equal(Slop.readOf(v).words, 'See ￼ here');
