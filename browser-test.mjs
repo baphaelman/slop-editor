@@ -1142,6 +1142,27 @@ try {
         await p.click('.slop-float .sp-as:has-text("Data & quotes")');
         const body = await get(p, 'doc.body');
         assert.deepEqual(body.filter((x) => typeof x === 'object' && x.data).map((x) => x.data), ['Step']);
+        // the row sits over the table, and its switch, like Mark cell as, covers the cell the caret is in
+        await p.evaluate(() => {
+            const y = [...document.querySelectorAll('#doc td [data-slop-cell]')].find((x) => x.textContent.startsWith('one'));
+            y.closest('[contenteditable]').focus();
+            const r = document.createRange();
+            r.selectNodeContents(y);
+            r.collapse(true);
+            getSelection().removeAllRanges();
+            getSelection().addRange(r);
+        });
+        await p.waitForFunction(() => document.querySelector('.slop-float .sp-toggle')?.title.startsWith('This cell'));
+        const [row, want] = await p.evaluate(() => {
+            const f = document.querySelector('.slop-float');
+            const t = document.querySelector('#doc table').getBoundingClientRect();
+            return [Math.round(f.getBoundingClientRect().top), Math.round(Math.min(Math.max(8, t.top - f.offsetHeight - 10), t.bottom - f.offsetHeight))];
+        });
+        assert.equal(row, want, 'the row over the table');
+        await p.click('.slop-float .sp-toggle');
+        const after = await get(p, 'doc.body');
+        assert.deepEqual(after.filter((x) => typeof x === 'object' && x.ok).map((x) => x.ok), ['one'], 'only the cell\'s words are approved');
+        assert.ok(after.some((x) => typeof x === 'string' && x.includes('Shot')), 'the rest of the table is still slop');
     });
     await p.close();
 

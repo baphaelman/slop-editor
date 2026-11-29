@@ -2892,7 +2892,14 @@ const Slop = (() => {
             if (!sp || float.hidden) { blockEl.remove(); here = null; return; }
             if (!blockEl.isConnected) floatCtl?.isConnected ? floatCtl.after(blockEl) : float.prepend(blockEl);
             const b = blocksOf(sp.value, true)[sp.j];
-            if (a === host) here = { path: sp.path, owner: sp.owner, j: sp.j, s: selOf(x)[0] };
+            if (a === host) {
+                // in a table, the cell the caret is in: the row's switch covers it, and the row sits over it
+                const c = cellAt(sp, selIn(x)?.[0] ?? 0);
+                const cell = c?.rows[c.r] && !c.list ? { j: sp.j, r: c.r, c: c.c } : null;
+                const moved = JSON.stringify(cell) !== JSON.stringify(here?.cell ?? null);
+                here = { path: sp.path, owner: sp.owner, j: sp.j, s: selOf(x)[0], cell };
+                if (moved) { numbers(); paintFloat(); }
+            }
             const kind = b.tag === 'TABLE' ? 'table' : 'block';
             if (blockEl.dataset.kind !== kind) {
                 blockEl.dataset.kind = kind;
@@ -3236,24 +3243,26 @@ const Slop = (() => {
             document.querySelectorAll('.slop-focus, .slop-copy').forEach((y) => y.classList.remove('slop-focus', 'slop-copy'));
             elementsOf(sp.path).forEach((y) => y.classList.add('slop-focus'));
             float.innerHTML = '';
-            // a heading's switch covers its section; in a data-slop-md text, the section the caret is in
+            // a heading's switch covers its section; in a data-slop-md text, the section the caret is in, or in a table,
+            // the cell (as Mark cell as does)
             const { owner, path } = sp;
             const paths = () => (rankOf(owner) ? sectionUnder(owner) : [path]);
             const under = () => paths().length - 1;
             const sec = () => mdSection(liveEl);
-            floatCtl = isMd(owner) ? control(paths, () => (sec()?.title ? `"${sec().title}"` : `"${where(path)}"`), {
-                id: () => `md:${path}:${sec()?.from}`,
-                scope: () => (sec()?.title ? 'This section' : sec()?.to < blocksOf(get(path), true).length ? 'Up to the first heading' : 'The whole text'),
-                range: () => sec()?.range ?? [0, plain(get(path)).length],
+            const cell = () => cellNow(owner);
+            floatCtl = isMd(owner) ? control(paths, () => (cell() ? 'the cell' : sec()?.title ? `"${sec().title}"` : `"${where(path)}"`), {
+                id: () => (cell() ? `md:${path}:cell:${here.cell.j}:${here.cell.r}:${here.cell.c}` : `md:${path}:${sec()?.from}`),
+                scope: () => (cell() ? 'This cell' : sec()?.title ? 'This section' : sec()?.to < blocksOf(get(path), true).length ? 'Up to the first heading' : 'The whole text'),
+                range: () => cell() ?? sec()?.range ?? [0, plain(get(path)).length],
             }) : control(paths, () => `"${where(path)}"${under() ? ` and ${count(under(), 'text')} under it` : ''}`, {
                 id: `${rankOf(owner) ? 'section' : 'text'}:${path}`,
                 scope: rankOf(owner) ? () => `This heading and ${count(under(), 'text')} under it` : null,
             });
             floatCtl.prepend(floatCtl.pie);
             float.append(floatCtl);
+            float.hidden = false;
             if (isMd(owner)) { float.append(blockEl); paintBlocks(); }
             showAssign(float, x, [sp.path]);
-            float.hidden = false;
             numbers();
             paintFloat();
         });
@@ -3285,6 +3294,15 @@ const Slop = (() => {
             }
             return out;
         }
+        // the table cell the caret was last in, in a data-slop-md text, as [s, e) of its plain text now (typing moves it
+        // on), or null
+        function cellNow(owner) {
+            const k = here?.owner === owner ? here.cell : null;
+            if (!k) return null;
+            const value = get(owner.dataset.slop);
+            const b = blocksOf(value, true)[k.j];
+            return (b?.tag === 'TABLE' && cellsOf(plain(value), b.at, b.e)[k.r]?.cells[k.c]) || null;
+        }
         // in a data-slop-md text, the section a block is in: from the heading before it to the next heading as big or
         // bigger, or from the text's start to its first heading. {from, to} (blocks), range ([s, e) of the plain text), title
         function mdSection(y) {
@@ -3312,15 +3330,16 @@ const Slop = (() => {
         // above the text, or under it when there's no room
         function paintFloat() {
             if (!liveEl || float.hidden) return;
-            // in a data-slop-md text, above the section the caret is in (its heading), what the switch covers; above the
-            // whole box when no heading comes before the caret. While that's scrolled away, at the screen's top, as long
-            // as the section (or the box) is in view
+            // in a data-slop-md text, above the section the caret is in (its heading), what the switch covers, or the whole
+            // box when no heading comes before the caret. A table is the exception: the row sits over the table (its
+            // switch covers the cell). While that's scrolled away, at the screen's top, as long as it's in view
             const box = hostOf(liveEl);
             const md = box.hasAttribute('data-slop-md');
-            let { top, bottom } = box.getBoundingClientRect();
+            let { top, bottom, left } = box.getBoundingClientRect();
             const sec = md && mdSection(liveEl);
             const all = sec ? shownIn(box) : [];
-            if (sec?.title && all[sec.from] && all[sec.to - 1]) {
+            if (sec && liveEl.tagName === 'TABLE') ({ top, bottom } = liveEl.getBoundingClientRect());
+            else if (sec?.title && all[sec.from] && all[sec.to - 1]) {
                 top = all[sec.from].getBoundingClientRect().top;
                 bottom = all[sec.to - 1].getBoundingClientRect().bottom;
             }
@@ -3328,7 +3347,7 @@ const Slop = (() => {
             const w = float.offsetWidth;
             const y = md ? Math.min(Math.max(8, top - h - 10), bottom - h) : top - h - 10 > 8 ? top - h - 10 : bottom + 10;
             float.style.top = `${Math.round(y)}px`;
-            float.style.left = `${Math.round(Math.min(Math.max(8, box.getBoundingClientRect().left), innerWidth - w - 8))}px`;
+            float.style.left = `${Math.round(Math.min(Math.max(8, left), innerWidth - w - 8))}px`;
         }
         addEventListener('scroll', paintFloat, { capture: true, passive: true });
         addEventListener('resize', paintFloat);
