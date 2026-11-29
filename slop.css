@@ -297,6 +297,13 @@ html:not(.slop-editing) .slop-empty { display: none !important; }
 .slop-live [data-slop-md][contenteditable="true"], .slop-live [data-slop-md][contenteditable="true"]:focus { outline-offset: 8px; border-radius: 6px; }
 /* the mark of the block being typed into ("## "), shown so it can be changed */
 [data-slop-mark] { opacity: 0.45; }
+/* a markdown table: its pipes are in the words, hidden; each cell is typed into where it is */
+[data-slop-pipe] { display: none; }
+[data-slop-md] table { width: 100%; border-collapse: collapse; font-size: 0.92em; }
+[data-slop-md] th, [data-slop-md] td { padding: 6px 10px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); text-align: left; vertical-align: top; }
+[data-slop-md] th { background: color-mix(in srgb, currentColor 5%, transparent); font-weight: 600; }
+[data-slop-cell] { display: inline; }
+[data-slop-md] img { max-width: 100%; height: auto; vertical-align: top; border-radius: 4px; }
 /* where a new paragraph would go, and what Remove would take */
 .slop-insert-after { position: relative; }
 .slop-insert-after::after { content: ""; position: absolute; left: 0; right: 0; top: calc(100% + 0.5em - 1px); border-top: 2px solid var(--_accent); pointer-events: none; }

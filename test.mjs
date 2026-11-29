@@ -11,6 +11,21 @@ import slopEditor from './vite.mjs';
 
 const Slop = new Function(`${await readFile(new URL('slop.js', import.meta.url), 'utf8')}\nreturn Slop;`)();
 
+test('markdown tables: a block of "|" lines, its cells\' words between the pipes, less a space of padding', () => {
+    const v = 'Before\n\n| A | B |\n|---|:-:|\n| one | two \\| three |\n|  | x  |\n\nAfter';
+    assert.deepEqual(Slop.blocksOf(v).map((b) => b.tag), ['P', 'TABLE', 'P']);
+    const t = Slop.blocksOf(v)[1];
+    const rows = Slop.cellsOf(v, t.at, t.e);
+    assert.deepEqual(rows.map((r) => r.cells.map(([s, e]) => v.slice(s, e))), [['A', 'B'], ['one', 'two \\| three'], ['', 'x ']]);
+    assert.equal(Slop.blocksOf('| not a table |\nno delimiter')[0].tag, 'P');
+});
+
+test('an image reads as one character, and as its alt text', () => {
+    const v = ['See ', { me: '![a cube](shots/1.png)' }, ' here'];
+    assert.equal(Slop.readOf(v).words, 'See ￼ here');
+    assert.deepEqual(Slop.editRead(v, 4, 5, ''), 'See  here');
+});
+
 test('typing makes the new words mine, the rest keeps its author', () => {
     assert.deepEqual(Slop.applyEdit('The cat sat.', 'The black cat sat.'), ['The ', { me: 'black ' }, 'cat sat.']);
     assert.deepEqual(Slop.applyEdit(['A ', { data: '42' }, ' b'], 'A 42 bc'), ['A ', { data: '42' }, ' b', { me: 'c' }]);

@@ -1080,6 +1080,64 @@ try {
     });
     await p.close();
 
+    // ---------- a markdown table, with an image in it ----------
+    const GIF = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+    await writeFile(md, listsPage({ version: 1, doc: { body: `# T\n\n| Step | Shot |\n|---|---|\n| one | ![a shot](${GIF}) |\n\nAfter.` } })
+        .replace(/<div id="auto">[\s\S]*?(?=<script)/, '<article id="doc" data-slop="doc.body" data-slop-md></article>\n'));
+    p = await open(`file://${md}`);
+    const src = async () => (await get(p, 'doc.body').then((v) => (typeof v === 'string' ? v : v.map((x) => (typeof x === 'string' ? x : Object.values(x)[0])).join(''))));
+    const cells = () => p.$$eval('#doc tr', (rs) => rs.map((r) => [...r.cells].map((c) => c.querySelector('[data-slop-cell]').textContent)));
+    await check('a "|" paragraph is a table: its cells are typed into where they are, Tab moves, Enter makes a row', async () => {
+        assert.deepEqual(await p.$$eval('#doc > *', (xs) => xs.map((x) => x.tagName)), ['H1', 'TABLE', 'P']);
+        assert.deepEqual(await cells(), [['Step', 'Shot'], ['one', '']]);
+        assert.equal(await p.$eval('#doc td img', (x) => x.alt), 'a shot');
+        // the pipes are in the page, hidden
+        assert.equal(await p.$eval('#doc [data-slop-pipe]', (x) => getComputedStyle(x).display), 'none');
+        await p.click('#doc td [data-slop-cell]');
+        await p.keyboard.press('End');
+        await p.keyboard.type(' more|x');
+        assert.ok((await src()).includes('| one more\\|x | ![a shot]'));
+        assert.deepEqual((await cells())[1][0], 'one more|x');
+        // Tab from the header's first cell selects the next one's words
+        await p.click('#doc th [data-slop-cell]');
+        await p.keyboard.press('Tab');
+        assert.equal(await p.evaluate(() => getSelection().toString()), 'Shot');
+        // Enter: an empty row after the header (after its |---| row), the caret in it
+        await p.keyboard.press('Enter');
+        await p.keyboard.type('new');
+        assert.deepEqual((await cells()).map((r) => r[0]), ['Step', 'new', 'one more|x']);
+        assert.ok((await src()).includes('|---|---|\n| new |  |\n| one'));
+        // Backspace in an emptied row takes it out, the caret at the end of the row before; it leaves the pipes next to it
+        for (let i = 0; i < 3; i++) await p.keyboard.press('Backspace');
+        assert.deepEqual((await cells()).map((r) => r[0]), ['Step', '', 'one more|x']);
+        await p.keyboard.press('Backspace');
+        assert.deepEqual((await cells()).map((r) => r[0]), ['Step', 'one more|x']);
+        await p.keyboard.press('Backspace');
+        assert.deepEqual((await cells())[0], ['Step', 'Sho']);
+        await p.keyboard.press('Alt+Backspace');
+        assert.deepEqual((await cells())[0], ['Step', '']);
+        await p.keyboard.press('Backspace');
+        assert.deepEqual((await cells())[0], ['Step', '']);
+        assert.ok((await src()).startsWith('# T\n\n| Step |  |\n|---|---|\n'));
+        await p.keyboard.press('Meta+z');
+        await p.keyboard.press('Meta+z');
+        assert.deepEqual((await cells())[0], ['Step', 'Shot']);
+        // Tab in the last cell makes a row
+        await p.click('#doc tr:last-child td:last-child');
+        await p.keyboard.press('Tab');
+        assert.equal((await cells()).length, 4);
+        await p.keyboard.press('Meta+z');
+        assert.equal((await cells()).length, 3);
+        assert.deepEqual(await p.$$eval('#doc > *', (xs) => xs.map((x) => x.tagName)), ['H1', 'TABLE', 'P']);
+        // with nothing selected, the row marks the cell the caret is in
+        await p.click('#doc th [data-slop-cell]');
+        await p.waitForFunction(() => document.querySelector('.slop-float .sp-assign-label')?.textContent === 'Mark cell as', null, { timeout: 3000 });
+        await p.click('.slop-float .sp-as:has-text("Data & quotes")');
+        const body = await get(p, 'doc.body');
+        assert.deepEqual(body.filter((x) => typeof x === 'object' && x.data).map((x) => x.data), ['Step']);
+    });
+    await p.close();
+
     // ---------- a page that names where its copy is saved (a host that gives each version its own address) ----------
     await check('with Slop.start({key}), edits saved in the browser follow the page to a new address', async () => {
         const named = (text) => listsPage(text).replace("Slop.start({ edit: 'local' })", "Slop.start({ edit: 'local', key: 'lists-page' })");

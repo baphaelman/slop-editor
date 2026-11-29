@@ -106,10 +106,12 @@ const Slop = (() => {
 
     const LINK = /\[([^\]]+)\]\(([^)\s]+)\)/y;
     const VAR = /\{(\w+)\}/y;
+    const IMG = /!\[([^\]]*)\]\(([^)\s]+)\)/y;
     const same = (a, b) => a.by === b.by && a.link === b.link && a.b === b.b && a.i === b.i && a.code === b.code && a.key === b.key;
 
     // the text as it reads: runs of one author's words (`by`: the category) with their formatting (b, i, code, key)
-    // and the link they sit in, if any. A {name} is a run of its own with `v` set. Code is a fact: whoever wrote it,
+    // and the link they sit in, if any. A {name} is a run of its own with `v` set, and so is an image, ![alt](src),
+    // with `img` ({src, alt}) too. Code is a fact: whoever wrote it,
     // a command or a file name reads as data
     // Each run also has `at`, where each of its characters is in the plain text (a {name}: where it starts, and `len`).
     // `marks` are the markup's characters, [start, length, the mark it pairs with], for editing the words as they read
@@ -122,8 +124,9 @@ const Slop = (() => {
         const opened = {}; // the mark that turned each one on
         let linkEnd = -1;
         let linkTail = 0;
-        const push = (s, by, src, v, len) => {
+        const push = (s, by, src, v, len, img) => {
             const run = { text: s, by: st.code ? 'data' : by, link: st.link, b: st.b, i: st.i, code: st.code, key: st.key, v, at: [src], len };
+            if (img) run.img = img;
             const last = out[out.length - 1];
             if (last && !last.v && !v && same(last, run)) { last.text += s; last.at.push(src); } else out.push(run);
         };
@@ -138,6 +141,11 @@ const Slop = (() => {
             if (c === '\\' && i + 1 < text.length) { marks.push([i, 1, null]); push(text[i + 1], authors[i + 1], i + 1); i += 2; continue; }
             if (c === '[' && text[i + 1] === '[' && !st.key) { st.key = true; mark('key', i, 2); i += 2; continue; }
             if (c === ']' && text[i + 1] === ']' && st.key) { st.key = false; mark('key', i, 2); i += 2; continue; }
+            if (c === '!' && text[i + 1] === '[' && !st.code) {
+                IMG.lastIndex = i;
+                const m = IMG.exec(text);
+                if (m) { push('', authors[i], i, '!', m[0].length, { alt: m[1], src: m[2] }); i += m[0].length; continue; }
+            }
             if (c === '[' && !st.link) {
                 LINK.lastIndex = i;
                 const m = LINK.exec(text);
@@ -160,7 +168,7 @@ const Slop = (() => {
     }
     const runs = (value) => parse(value).runs;
 
-    // the words as they read, one character each, with where each is in the plain text. A {name} reads as one
+    // the words as they read, one character each, with where each is in the plain text. A {name} (or an image) reads as one
     // character, OBJ, as the editor shows it: one block that can't be typed into
     const OBJ = '￼';
     function readOf(value) {
@@ -288,9 +296,10 @@ const Slop = (() => {
     }
     // a text in blocks, for an element that reads its paragraphs as markdown (data-slop-md): one that starts with "# "
     // to "###### " is a heading, "> " a quote, any other a paragraph. A heading's line is a block of its own even
-    // without a blank line around it, as in markdown. [{tag, at, s, e}]: the block is [at, e) of the plain text, its
-    // words [s, e), after the mark
+    // without a blank line around it, as in markdown. A paragraph whose lines all start with "|", the second "|---|…",
+    // is a table. [{tag, at, s, e}]: the block is [at, e) of the plain text, its words [s, e), after the mark
     const BLOCK = /^(#{1,6}|>) /;
+    const TABLE = /^ *\|[^\n]*\n *\|[ :|-]*-[ :|-]*(\n *\|[^\n]*)*$/;
     const HEADING = /^#{1,6} /;
     function blocksOf(value, empty) {
         const text = plain(value);
@@ -311,9 +320,29 @@ const Slop = (() => {
         });
         const kept = empty ? spans : spans.filter(([a, b]) => text.slice(a, b).trim());
         return (kept.length ? kept : spans.slice(0, 1)).map(([at, e]) => {
+            if (TABLE.test(text.slice(at, e))) return { tag: 'TABLE', at, s: at, e };
             const m = BLOCK.exec(text.slice(at, e));
             return { tag: !m ? 'P' : m[1] === '>' ? 'BLOCKQUOTE' : `H${m[1].length}`, at, s: at + (m ? m[0].length : 0), e };
         });
+    }
+    // a table block's rows, the "|---|" one aside: [{from, to, cells: [[s, e)]}] of the plain text. A cell's words are
+    // what's between its pipes, less a space of padding on each side; a pipe escaped (\|) is a letter
+    function cellsOf(text, at, e) {
+        const rows = [];
+        let from = at;
+        text.slice(at, e).split('\n').forEach((line, n) => {
+            const pipes = [];
+            for (let k = 0; k < line.length; k++) { if (line[k] === '\\') k++; else if (line[k] === '|') pipes.push(from + k); }
+            const to = from + line.length;
+            if (text.slice(pipes.at(-1) + 1, to).trim()) pipes.push(to);
+            const cells = pipes.slice(1).map((p, q) => {
+                const a = pipes[q] + 1 + (text[pipes[q] + 1] === ' ' ? 1 : 0);
+                return [Math.min(a, p), Math.max(Math.min(a, p), p - (text[p - 1] === ' ' && p - 1 > pipes[q] ? 1 : 0))];
+            });
+            if (n !== 1) rows.push({ from, to, cells });
+            from = to + 1;
+        });
+        return rows;
     }
     const slice = (value, s, e) => fromChars(plain(value).slice(s, e), authorsByChar(value).slice(s, e));
     function paragraphsOf(value) {
@@ -343,7 +372,7 @@ const Slop = (() => {
     }
 
     // the text as it reads, in one string (for labels, titles and alt text)
-    const readable = (value, local) => runs(value).map((run) => (run.v ? stripTags(lookup(run.v, local).html) : run.text)).join('');
+    const readable = (value, local) => runs(value).map((run) => (run.img ? run.img.alt : run.v ? stripTags(lookup(run.v, local).html) : run.text)).join('');
 
     // the text as HTML: each author's words in a span (slop-ai, slop-me, slop-ok, slop-data, …), links open in a new tab
     function render(value, local) {
@@ -351,7 +380,8 @@ const Slop = (() => {
         const one = (run) => {
             let h;
             let by = run.by;
-            if (run.v) {
+            if (run.img) h = `<img src="${esc(run.img.src)}" alt="${esc(run.img.alt)}" loading="lazy">`;
+            else if (run.v) {
                 const v = lookup(run.v, local);
                 h = v.html;
                 if (v.data) by = 'data';
@@ -559,7 +589,7 @@ const Slop = (() => {
         return out;
     }
 
-    const core = { BUILTIN, plain, applyEdit, readOf, editRead, readSpan, restyle, paragraphSpans, blocksOf, splice, reslop, unslop, assign, overlay, reattribute, runs, readable, render, makeup, share, percent, repeats, rebase, mergeLines, listsIn, wordsOf, paragraphsOf, vars };
+    const core = { BUILTIN, plain, applyEdit, readOf, editRead, readSpan, restyle, paragraphSpans, blocksOf, cellsOf, splice, reslop, unslop, assign, overlay, reattribute, runs, readable, render, makeup, share, percent, repeats, rebase, mergeLines, listsIn, wordsOf, paragraphsOf, vars };
     if (typeof document === 'undefined') return core; // Node (the CLI and the tests) only needs the format
 
     /* ---------- the block ---------- */
@@ -651,7 +681,7 @@ const Slop = (() => {
             blocks(el, blocksOf(value, live.on).map((b) => ({
                 tag: b.tag,
                 open: isOpen(el),
-                h: (isOpen(el) && b.s > b.at ? `<span data-slop-mark="">${render(slice(value, b.at, b.s), local)}</span>` : '') + render(slice(value, b.s, b.e), local),
+                h: b.tag === 'TABLE' ? tableHtml(value, b, local) : (isOpen(el) && b.s > b.at ? `<span data-slop-mark="">${render(slice(value, b.at, b.s), local)}</span>` : '') + render(slice(value, b.s, b.e), local),
             })));
             el.classList.toggle('slop-empty', !plain(value).trim());
         } else if (el.dataset.slop) {
@@ -715,6 +745,19 @@ const Slop = (() => {
         });
         [...el.childNodes].forEach((n) => { if (!copies.includes(n)) n.remove(); });
         spills.set(el, copies);
+    }
+    // a table block's rows and cells. Its pipes, padding, line breaks and "|---|" row are there, hidden, so the table's
+    // words read as its plain text does and each cell is typed into where it is
+    function tableHtml(value, b, local) {
+        let at = b.at;
+        const hide = (s, e) => (s < e ? `<span data-slop-pipe="">${render(slice(value, s, e), local)}</span>` : '');
+        const rows = cellsOf(plain(value), b.at, b.e);
+        return `<tbody>${rows.map((row, r) => `<tr>${row.cells.map(([s, e], c) => {
+            const tag = r ? 'td' : 'th';
+            const h = `<${tag}>${hide(at, s)}<span data-slop-cell="">${render(slice(value, s, e), local) || (live.on ? '<br data-slop-end="">' : '')}</span>`;
+            at = e;
+            return `${h}${r === rows.length - 1 && c === row.cells.length - 1 ? hide(at, b.e) : ''}</${tag}>`;
+        }).join('')}</tr>`).join('')}</tbody>`;
     }
     // the elements a text's paragraphs are in, in order, and where each one's words are in its plain text: [[s, e)]
     const shownIn = (owner) => (isMd(owner) ? spills.get(owner) ?? [] : [owner, ...(spills.get(owner) ?? [])]);
@@ -1786,7 +1829,7 @@ const Slop = (() => {
                     let [s, e, n] = selOf(input);
                     const at = markedIn(input, paths[0], [s, e]);
                     const whole = s === e;
-                    if (whole) [s, e] = mdSection(input)?.range ?? [0, n];
+                    if (whole) [s, e] = cellOf(input) ?? mdSection(blockOf(input))?.range ?? [0, n];
                     withUndo(`Marked ${whole ? 'the text' : 'the selection'} as ${cat.label}`, () => paths.forEach((p) => set(p, assign(get(p), s, e, cat.id))), at);
                 });
                 assignEl.append(b);
@@ -1835,7 +1878,7 @@ const Slop = (() => {
         const markedIn = (input, path, sel) => (input.tagName === 'TEXTAREA' ? { path, where: 'panel', sel } : { path, where: 'page', owner: spot(input)?.owner, sel });
         const assignLabel = (input) => {
             const [s, e] = selOf(input);
-            if (assignEl.firstChild) assignEl.firstChild.textContent = s === e ? 'Mark all as' : 'Mark selection as';
+            if (assignEl.firstChild) assignEl.firstChild.textContent = s !== e ? 'Mark selection as' : cellOf(input) ? 'Mark cell as' : 'Mark all as';
         };
         // while a selection is being dragged out too, so the row doesn't change under the pointer once it's let go
         document.addEventListener('selectionchange', () => {
@@ -2506,16 +2549,19 @@ const Slop = (() => {
             let at = null;
             const walk = (x) => {
                 if (at) return;
+                // a table's hidden pipes take the caret only from inside them: at either end, it's in the cell next to them
+                const hid = x.parentElement?.closest('[data-slop-pipe]');
                 if (x.nodeType === 3) {
-                    if (k <= n + x.length) { at = [x, k - n]; return; }
+                    if (k < n + x.length || (k === n + x.length && !hid)) { at = [x, k - n]; return; }
                     n += x.length;
                 } else if (x.nodeType === 1 && x.hasAttribute('data-slop-end')) {
                     // the placeholder after a last line break isn't a character
                 } else if (x.nodeType === 1 && (x.hasAttribute('data-slop-v') || x.nodeName === 'BR')) {
-                    if (k === n) { at = [x.parentNode, [...x.parentNode.childNodes].indexOf(x)]; return; }
+                    if (k === n && !hid) { at = [x.parentNode, [...x.parentNode.childNodes].indexOf(x)]; return; }
                     n++;
-                    if (k === n && x.nextSibling?.nodeType !== 3) at = [x.parentNode, [...x.parentNode.childNodes].indexOf(x) + 1];
-                } else x.childNodes.forEach(walk);
+                    if (k === n && !hid && x.nextSibling?.nodeType !== 3) at = [x.parentNode, [...x.parentNode.childNodes].indexOf(x) + 1];
+                } else if (x.nodeType === 1 && x.hasAttribute('data-slop-cell') && k === n && !domWords(x)) at = [x, 0];
+                else x.childNodes.forEach(walk);
             };
             root.childNodes.forEach(walk);
             return at ?? [root, root.childNodes.length];
@@ -2578,7 +2624,8 @@ const Slop = (() => {
             }
             const typed = now.slice(a, now.length - (before.length - b)).replaceAll(OBJ, '');
             replaced = null;
-            const part = editRead(sp.part, a, b, typed);
+            // in a table's cell, a pipe typed is a letter, and a line break a space
+            const part = cellAt(sp, a) ? editRead(sp.part, a, b, typed.replace(/[\\*`[\]{|]/g, '\\$&').replace(/\n/g, ' '), 'me', true) : editRead(sp.part, a, b, typed);
             commit(sp, splice(sp.value, sp.s, sp.e, part), sp.j, at, true);
             // in data-slop-md, a line typed into a heading ("## ") is a block of its own: the caret follows it
             if (isMd(sp.owner)) {
@@ -2622,6 +2669,48 @@ const Slop = (() => {
             form.querySelector('.sp-newcat-add').addEventListener('click', go);
             form.querySelector('.sp-newcat-x').addEventListener('click', back);
         }
+        // in a data-slop-md table: the cell the words' point k is in, {rows, r, c, s, e} of the plain text, or {rows}
+        // (on a pipe); null outside a table
+        function cellAt(sp, k) {
+            const blk = isMd(sp.owner) && blocksOf(sp.value, true)[sp.j];
+            if (blk?.tag !== 'TABLE') return null;
+            const p = sp.s + (k ? readSpan(sp.part, 0, k)[1] : 0);
+            const rows = cellsOf(plain(sp.value), blk.at, blk.e);
+            for (let r = 0; r < rows.length; r++) {
+                const c = rows[r].cells.findIndex(([s, e]) => s <= p && p <= e);
+                if (c >= 0) return { rows, r, c, s: rows[r].cells[c][0], e: rows[r].cells[c][1], end: blk.e };
+            }
+            return { rows };
+        }
+        // in a data-slop-md text, the block the caret is in now (the row was made for the one it was in when it got the
+        // focus); anything else as it is
+        const blockOf = (x) => (x.tagName !== 'TEXTAREA' && isMd(hostOf(x)) ? blockAt(hostOf(x)) ?? x : x);
+        // the table cell the caret is in, as [s, e) of the plain text (a mark with nothing selected covers it), or null
+        function cellOf(input) {
+            if (input.tagName === 'TEXTAREA') return null;
+            const x = blockOf(input);
+            const sp = spot(x);
+            const cell = sp && cellAt(sp, selIn(x)?.[0] ?? 0);
+            return cell?.rows[cell.r] ? [cell.s, cell.e] : null;
+        }
+        const toCell = (sp, [s, e]) => putBack({ path: sp.path, where: 'page', owner: sp.owner, sel: [s, e] });
+        // Enter in a cell: an empty row after its row (after the "|---|" row, under the header), the caret in its first cell
+        function addRow(sp, cell) {
+            const text = plain(sp.value);
+            const row = cell.rows[cell.r];
+            const at = cell.r ? row.to : Math.min(cell.end, text.indexOf('\n', row.to + 1) >>> 0);
+            const line = `\n| ${row.cells.map(() => '').join(' | ')} |`;
+            commit(sp, splice(sp.value, at, at, fromChars(line, new Array(line.length).fill('me'))), sp.j, 0);
+            toCell(sp, [at + 3, at + 3]);
+        }
+        // Tab and ⇧Tab: the next cell's words selected, or the one before; Tab in the last cell makes a row
+        function nextCell(sp, cell, back) {
+            const all = cell.rows.flatMap((row, r) => row.cells.map((_, c) => ({ r, c })));
+            const i = all.findIndex((x) => x.r === cell.r && x.c === cell.c);
+            const to = all[i + (back ? -1 : 1)];
+            if (to) toCell(sp, cell.rows[to.r].cells[to.c]);
+            else if (!back) addRow(sp, cell);
+        }
         // Enter: a line break, as in the text's box. Where that leaves a blank line (Enter twice), the paragraph splits
         // there, in a <p>, <li>, <dd> or data-slop-md, and the caret goes to the start of the new one. At a paragraph's
         // start, it puts an empty one before it
@@ -2664,6 +2753,43 @@ const Slop = (() => {
                 if (t === 'formatItalic') format(x, { i: true });
                 return;
             }
+            const [ra, rb] = replaced ?? [0, 0];
+            const cell = cellAt(sp, ra);
+            if (cell && !/^format|^history|FromDrop$/.test(t)) {
+                // a table keeps its pipes: what's done in it stays in one cell
+                const other = cellAt(sp, rb);
+                if (!cell.rows[cell.r] || other.r !== cell.r || other.c !== cell.c) { e.preventDefault(); status('Select words in one cell'); return; }
+                if (t === 'insertParagraph' || t === 'insertLineBreak') { e.preventDefault(); addRow(sp, cell); return; }
+                const p = sp.s + (ra ? readSpan(sp.part, 0, ra)[1] : 0);
+                if (ra === rb && /^delete.*Backward$/.test(t) && p === cell.s) {
+                    e.preventDefault();
+                    // in an empty row, it takes the row out
+                    const row = cell.rows[cell.r];
+                    if (cell.r && row.cells.every(([s2, e2]) => s2 === e2) && !plain(sp.value).slice(row.from, row.to).replace(/[\s|]/g, '')) {
+                        const prev = cell.rows[cell.r - 1].cells.at(-1);
+                        commit(sp, splice(sp.value, row.from - 1, row.to, ''), sp.j, 0);
+                        toCell(sp, [prev[1], prev[1]]);
+                    }
+                    return;
+                }
+                if (ra === rb && /^delete.*Forward$/.test(t) && p === cell.e) { e.preventDefault(); return; }
+                // the rest of a deletion is done here: the browser's would take the hidden pipes next to what goes
+                if (/^delete/.test(t)) {
+                    e.preventDefault();
+                    const { words, at } = readOf(sp.part);
+                    const k0 = at.findIndex((i) => sp.s + i >= cell.s);
+                    const k1 = at.filter((i) => sp.s + i < cell.e).length;
+                    let [from, to] = [ra, rb];
+                    if (from === to && /Backward$/.test(t)) {
+                        from = /Word/.test(t) ? Math.max(k0, words.slice(k0, from).search(/\S*\s*$/) + k0) : /Line/.test(t) ? k0 : from - 1;
+                    } else if (from === to) {
+                        const m = words.slice(to, k1).match(/^\s*\S*/)[0].length;
+                        to = /Word/.test(t) ? to + Math.max(1, m) : /Line/.test(t) ? k1 : to + 1;
+                    }
+                    commit(sp, splice(sp.value, sp.s, sp.e, editRead(sp.part, from, Math.min(to, k1), '')), sp.j, from, true);
+                    return;
+                }
+            }
             if (t === 'insertParagraph' || t === 'insertLineBreak') {
                 e.preventDefault();
                 const splits = SPLITS.test(sp.owner.tagName) || isMd(sp.owner);
@@ -2694,6 +2820,10 @@ const Slop = (() => {
             const m = isMd(hostOf(x)) && across(hostOf(x));
             if (m) { replaceAcross(hostOf(x), m, words, !pasted); return; }
             const [a, b] = selIn(x) ?? [0, 0];
+            const cell = cellAt(sp, a);
+            if (cell && (!cell.rows[cell.r] || cellAt(sp, b).c !== cell.c || cellAt(sp, b).r !== cell.r)) { status('Select words in one cell'); return; }
+            if (cell) words = words.replace(/\n/g, ' ');
+            if (cell && !pasted) words = words.replace(/(?<!\\)\|/g, '\\|');
             if (isMd(sp.owner) && !pasted) {
                 // markdown: its marks are markup
                 words = words.replace(/\{/g, '\\{');
@@ -2723,6 +2853,11 @@ const Slop = (() => {
             if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); linkAt(x); return; }
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'u') { e.preventDefault(); return; }
             if (e.key === 'Escape') hostOf(x).blur();
+            if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+                const sp = spot(x);
+                const cell = sp && cellAt(sp, selIn(x)?.[0] ?? 0);
+                if (cell?.rows[cell.r]) { e.preventDefault(); e.stopPropagation(); nextCell(sp, cell, e.shiftKey); return; }
+            }
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') return; // the editor's own Save
             e.stopPropagation(); // the page's own shortcuts stay out of the typing
         }, true);
