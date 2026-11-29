@@ -10,6 +10,8 @@
 //   slop-editor edit <page.html>      serve the page's folder on localhost with the editor, which saves into the file
 //                                     (it re-inlines the current code first, and serves slop.js/slop.css to a page that links them)
 //              [--port 5178] [--no-open]
+//   slop-editor md [page.html]        a markdown box to write in with an agent (notes.html by default): makes the page from
+//              [--title "…"]          playground.html if it isn't there, with its text empty, then opens it as edit does
 //   slop-editor check <page.html>     what the text is made of, the repeated text, and texts the page uses but the block lacks
 //   slop-editor history <page.html>   what each git commit did to who wrote what (a page, or a block kept as .json)
 //   slop-editor pending [dir|page …]  categories the user asked an agent to find (all pages under the folder by default)
@@ -17,7 +19,7 @@
 import http from 'node:http';
 import net from 'node:net';
 import { readFile, writeFile, rename, stat, readdir, mkdir } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, watchFile } from 'node:fs';
 import { spawn, execFile } from 'node:child_process';
 import path from 'node:path';
 import { markup } from './markup.mjs';
@@ -324,7 +326,9 @@ const TYPES = {
 };
 
 // POST /__slop takes the whole text block. Its `version` must be the file's current one (otherwise 409: the file
-// changed since the page loaded it), and every save bumps it. A GET answers "slop-editor": that's how the page knows
+// changed since the page loaded it), and every save bumps it. A GET answers "slop-editor": that's how the page knows.
+// GET /__slop/events streams the block (server-sent events) whenever the file's changes (a save, or an agent writing in
+// it), and once on connecting, so an open page merges it in instead of meeting a 409
 async function edit(file, { port, fixed, open }) {
     const root = path.dirname(file);
     const name = path.basename(file);
@@ -335,6 +339,17 @@ async function edit(file, { port, fixed, open }) {
     const asked = waiting(readBlock(html, name));
     if (asked.length) console.log(`Waiting for an agent to find: ${asked.map((c) => c.label).join(', ')}`);
     let queue = Promise.resolve(); // one save at a time
+    const listeners = new Set();
+    let sent = JSON.stringify(readBlock(html, name)); // the block as this server last wrote it or sent it
+    const tell = (res, block) => res.write(`data: ${block}\n\n`);
+    watchFile(file, { interval: 300 }, async () => {
+        let block;
+        try { block = JSON.stringify(readBlock(await readFile(file, 'utf8'), name)); } catch { return; } // mid-write, or not valid yet
+        if (block === sent) return;
+        sent = block;
+        console.log(`the file changed${listeners.size ? ': sent to the open page' : ''}`);
+        listeners.forEach((res) => tell(res, block));
+    });
     const save = (body) => {
         const run = queue.then(async () => {
             const text = JSON.parse(body);
@@ -345,9 +360,11 @@ async function edit(file, { port, fixed, open }) {
             const current = readBlock(html, name);
             if (text.version !== current.version) return [409, 'the file changed since this page loaded it. Reload the page (copy any unsaved edits first)'];
             const saved = { ...text, version: current.version + 1 };
+            sent = JSON.stringify(saved);
             const tmp = `${file}.saving`;
             await writeFile(tmp, html.replace(BLOCK, (_, a, __, b) => a + serialize(saved) + b));
             await rename(tmp, file);
+            listeners.forEach((res) => tell(res, sent)); // another tab on the page merges it in; this one has it
             return [200, String(saved.version)];
         });
         queue = run.catch(() => {});
@@ -359,6 +376,16 @@ async function edit(file, { port, fixed, open }) {
             res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' });
             res.end(body);
         };
+        if (url.pathname === '/__slop/events') {
+            let from = '/';
+            try { from = decodeURIComponent(new URL(req.headers.referer).pathname); } catch { /* no referer */ }
+            if (from !== '/' && from !== `/${name}`) return send(404, '');
+            res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
+            try { tell(res, JSON.stringify(readBlock(await readFile(file, 'utf8'), name))); } catch { /* the next change */ }
+            listeners.add(res);
+            req.on('close', () => listeners.delete(res));
+            return;
+        }
         if (url.pathname === '/__slop') {
             // only the page being edited: another page in its folder would save its own block into this file
             let from = '/';
@@ -469,6 +496,20 @@ async function history(file) {
     else console.log('\nLetters gained or lost by each category, per commit. It\'s what the author recorded, not proof of who wrote what.');
 }
 
+/* ---------- md: a markdown box to write in ---------- */
+
+// a new page from playground.html: its box empty, named after the file (cube-plan.html is "Cube plan") or the title
+async function markdownPage(file, title) {
+    const name = path.basename(file);
+    const named = title?.trim() || name.replace(/\.html?$/i, '').replace(/[-_]+/g, ' ').trim().replace(/^./, (c) => c.toUpperCase()) || 'Markdown box';
+    const esc = (t) => t.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
+    return (await readFile(path.join(here, 'playground.html'), 'utf8'))
+        .replace(BLOCK, (_, a, __, b) => a + serialize({ version: 1, _show: 'colors', page: { body: '' } }) + b)
+        .replaceAll('playground.html', name)
+        .replace(/<title>[^<]*<\/title>/, `<title>${esc(named)}</title>`)
+        .replace(/<h1>[^<]*<\/h1>/, `<h1>${esc(named)}</h1>`);
+}
+
 /* ---------- main ---------- */
 
 const args = process.argv.slice(2);
@@ -481,9 +522,10 @@ const authorFlag = flag('--author');
 const textFlag = flag('--text');
 const noOpen = args.includes('--no-open') && args.splice(args.indexOf('--no-open'), 1);
 const hookFlag = args.includes('--hook') && args.splice(args.indexOf('--hook'), 1);
+const titleFlag = flag('--title');
 const [cmd, ...rest] = args;
-const files = rest.map((f) => path.resolve(f));
-const usage = 'usage: slop-editor install <page.html | file.jsx | folder> [--auto] [--author ai|me] [--text words.json] [--dry-run] | sync <page.html …> | edit <page.html> [--port N] [--no-open] | check <page.html …> | history <page.html> | pending [dir|page …] [--hook]';
+const files = (cmd === 'md' && !rest.length ? ['notes.html'] : rest).map((f) => path.resolve(f));
+const usage = 'usage: slop-editor install <page.html | file.jsx | folder> [--auto] [--author ai|me] [--text words.json] [--dry-run] | sync <page.html …> | edit <page.html> [--port N] [--no-open] | md [page.html] [--title "…"] [--port N] [--no-open] | check <page.html …> | history <page.html> | pending [dir|page …] [--hook]';
 
 if (cmd !== 'help' && cmd !== 'pending' && cmd && !files.length) {
     console.error(usage);
@@ -531,6 +573,17 @@ try {
         for (const file of files) await sync(file);
     } else if (cmd === 'edit') {
         await edit(files[0], { port, fixed: portFlag != null, open: !noOpen });
+    } else if (cmd === 'md') {
+        const file = files[0];
+        if (!/\.html?$/i.test(file)) throw new Error(`md makes a page: give it a name ending in .html, not ${path.basename(file)}`);
+        const there = await stat(file).catch(() => null);
+        if (there?.isDirectory()) throw new Error(`${path.relative(process.cwd(), file)} is a folder: slop-editor md <folder>/<name>.html`);
+        if (!there) {
+            await mkdir(path.dirname(file), { recursive: true });
+            await writeFile(file, await markdownPage(file, titleFlag));
+            console.log(`made ${path.relative(process.cwd(), file)}: a markdown box. Its words are page.body in the page's text block`);
+        }
+        await edit(file, { port, fixed: portFlag != null, open: !noOpen });
     } else if (cmd === 'check') {
         let status = 0;
         for (const file of files) status |= await check(file);

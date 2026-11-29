@@ -1,3 +1,5 @@
 node_modules/
 HANDOFF.md
 *.saving
+layout/
+single-cycles-outline.html

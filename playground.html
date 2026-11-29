@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Markdown box</title>
+<meta name="description" content="A page of markdown that you and an agent write in, colored by who wrote what.">
+<!-- on a site, link slop.css and slop.js where it serves slop-editor's files -->
+<link rel="stylesheet" href="slop.css">
+<style>
+  :root {
+    --bg: #faf8f5; --panel: #ffffff; --ink: #1d1a22; --ink-2: #4f4a57; --ink-3: #87818f; --rule: #e6e2e9;
+    --accent: #6d35d0; --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    --sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif; --mono: ui-monospace, "SF Mono", Menlo, monospace;
+    --gutter: 24px; --bar: 56px;
+    color-scheme: light dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #131118; --panel: #1c1a22; --ink: #f2eff6; --ink-2: #c3bdcc; --ink-3: #8d8796; --rule: #2d2a34; --accent: #b892ff; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--ink); font: 16px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
+  a { color: inherit; text-underline-offset: 3px; }
+
+  /* the page is the box: a bar along the top, then the box, as wide and as tall as the window */
+  header.top { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; min-height: var(--bar); padding: 0 var(--gutter); }
+  header.top h1 { margin: 0 auto 0 0; font: 700 1rem/1.2 var(--sans); letter-spacing: -0.01em; white-space: nowrap; }
+  header.top .slop-meter { margin: 0; font-size: 0.82rem; }
+  .tools { display: flex; align-items: center; gap: 8px; }
+  .short { display: none; }
+  .tool { display: inline-flex; align-items: center; height: 30px; padding: 0 11px; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); font: 600 0.8rem var(--sans); color: var(--ink-2); cursor: pointer; user-select: none; }
+  .tool:hover { border-color: var(--ink-3); color: var(--ink); }
+  .how { position: relative; }
+  .how summary { list-style: none; }
+  .how summary::-webkit-details-marker { display: none; }
+  .how[open] summary { border-color: var(--ink-3); color: var(--ink); }
+  .how-text { position: absolute; top: 38px; right: 0; z-index: 10; width: min(520px, calc(100vw - 2 * var(--gutter))); padding: 14px 16px 8px; border: 1px solid var(--rule); border-radius: 12px; background: var(--panel); box-shadow: 0 12px 32px rgb(0 0 0 / 0.14); font-size: 0.86rem; color: var(--ink-2); }
+  .how-text p { margin: 0 0 8px; }
+  .how-text kbd { padding: 0 5px; border: 1px solid var(--rule); border-radius: 5px; background: var(--bg); font: 0.8rem var(--mono); }
+  html:not(.here) .here-only { display: none; }
+
+  /* the box: one data-slop-md text, page.body. Room under it for the editor's bar */
+  main { padding: 0 var(--gutter) 96px; }
+  .box { min-height: calc(100svh - var(--bar) - var(--gutter)); padding: 32px 40px; border: 1px solid var(--rule); border-radius: 14px; background: var(--panel); font: 1.04rem/1.65 var(--serif); }
+  .box > * { margin: 0 0 14px; text-wrap: pretty; }
+  .box > :last-child { margin-bottom: 0; }
+  .box h1 { margin-bottom: 18px; font: 600 2.1rem/1.1 var(--serif); letter-spacing: -0.02em; }
+  .box h2 { margin: 30px 0 10px; font: 600 1.45rem/1.25 var(--serif); }
+  .box h3 { margin: 22px 0 8px; font: 600 1.12rem/1.3 var(--sans); }
+  .box h4, .box h5, .box h6 { margin: 18px 0 6px; font: 600 0.8rem/1.4 var(--mono); letter-spacing: 0.06em; text-transform: uppercase; color: var(--ink-3); }
+  .box > :first-child { margin-top: 0; }
+  .box ul, .box ol { padding-left: 1.4em; }
+  .box li { margin: 0 0 4px; }
+  .box table { font: 0.86rem/1.45 var(--sans); }
+  .box td img { display: block; width: 100%; max-width: 260px; margin-bottom: 4px; }
+  .box blockquote { padding: 10px 16px; border-left: 3px solid var(--accent); background: color-mix(in srgb, var(--ink) 4%, transparent); border-radius: 0 10px 10px 0; }
+  .slop-editing .box.slop-empty { min-height: calc(100svh - var(--bar) - var(--gutter)); outline: none; }
+  .box.slop-empty:not(:focus)::before { content: "Type or paste markdown here."; color: var(--ink-3); }
+  code { padding: 1px 5px; border-radius: 5px; background: color-mix(in srgb, var(--ink) 7%, transparent); font: 0.86em var(--mono); }
+
+  @media (max-width: 520px) {
+    :root { --gutter: 10px; }
+    header.top { padding-block: 8px; }
+    header.top .slop-meter { order: 3; flex-basis: 100%; }
+    .long { display: none; }
+    .short { display: inline; }
+    .box { padding: 20px 16px; }
+    .box table { display: block; overflow-x: auto; }
+    .box h1 { font-size: 1.7rem; }
+    header.top .slop-legend { display: none; }
+  }
+</style>
+</head>
+<body>
+
+<header class="top">
+  <h1>Markdown box</h1>
+  <div data-slop-meter></div>
+  <div class="tools">
+    <button type="button" class="tool copy" title="The whole box as markdown, to paste anywhere"><span class="long">Copy markdown</span><span class="short">Copy</span></button>
+    <details class="how">
+      <summary class="tool"><span class="long">How it works</span><span class="short">Help</span></summary>
+      <div class="how-text">
+        <p>Type or paste markdown: <kbd>#</kbd>&nbsp;to&nbsp;<kbd>######</kbd> and a space for a heading, <kbd>&gt;</kbd> and a space for a quote, <kbd>-</kbd> or <kbd>1.</kbd> and a space for a list. Pasted markdown keeps its headings, lists, bold and links. What you type is yours.</p>
+        <p>Lines that start with <kbd>|</kbd>, with a <code>|---|---|</code> line second, make a table: type in its cells, <kbd>Tab</kbd> and <kbd>⇧Tab</kbd> move between them, <kbd>Enter</kbd> adds a row, and <kbd>Backspace</kbd> in an empty row takes it out. <code>![alt](path)</code> is an image.</p>
+        <p>The row over the box turns the block you're in into a heading, a quote or a list, and adds a table, or a table's rows and columns. <b>Markdown</b> in the editor's bar (<kbd>⌘/</kbd>) shows it all as it's written, to type it that way.</p>
+        <p><b>Save</b> (<kbd>⌘S</kbd>) keeps your words in this browser, or in the file when the page is opened with <code>npx slop-editor edit</code>. <b>Copy markdown</b> takes them anywhere else.</p>
+        <p class="here-only">For an agent to write in it, open it with <code>npx slop-editor edit playground.html</code>, save, and ask your agent to write in <code>page.body</code> of <code>playground.html</code>. Its words show up here as it saves, as slop, merged with anything you typed since.</p>
+      </div>
+    </details>
+  </div>
+</header>
+
+<main>
+  <article class="box" data-slop="page.body" data-slop-md></article>
+</main>
+
+<script type="application/json" id="slop-text">
+{
+  "version": 21,
+  "_show": "colors",
+  "page": {
+    "body": ""
+  }
+}
+</script>
+<script src="slop.js"></script>
+<script>
+  // the note about running it with `slop-editor edit` is for this machine, not a site
+  if (location.protocol === 'file:' || /^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) document.documentElement.classList.add('here');
+  const copy = document.querySelector('.copy');
+  copy.addEventListener('click', async () => {
+    const label = copy.innerHTML;
+    try { await navigator.clipboard.writeText(Slop.plain(Slop.get('page.body'))); copy.textContent = 'Copied'; } catch { copy.textContent = "Couldn't copy"; }
+    setTimeout(() => { copy.innerHTML = label; }, 1400);
+  });
+  // a click outside the help closes it
+  addEventListener('pointerdown', (e) => { const how = document.querySelector('.how'); if (how.open && !how.contains(e.target)) how.open = false; });
+  Slop.start({ edit: 'local' });
+</script>
+</body>
+</html>

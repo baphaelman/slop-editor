@@ -1,6 +1,6 @@
 ---
 name: slop-editor
-description: The slop editor. It tracks who wrote every word on an HTML page (the AI, the user, AI text the user approved, facts and quotes, or categories of the page's own), with a Slop-o-meter switch for readers and a local editor where the user reads, fixes and approves the AI's text. Use when the user asks to add the slop editor or Slop-o-meter, to "track what's AI", or to "slopify" a page, or when writing or editing text in a page whose HTML contains id="slop-text".
+description: The slop editor. It tracks who wrote every word on an HTML page (the AI, the user, AI text the user approved, facts and quotes, or categories of the page's own), with a Slop-o-meter switch for readers and a local editor where the user reads, fixes and approves the AI's text. Use when the user asks to add the slop editor or Slop-o-meter, to "track what's AI", or to "slopify" a page, or when writing or editing text in a page whose HTML contains id="slop-text". Also use when the user wants a document to work on together (a plan, an outline, notes, a draft): `slop-editor md` opens a markdown page you both write in.
 ---
 
 # Slop editor
@@ -20,9 +20,18 @@ The slop editor's code and CLI are in this plugin: `${CLAUDE_PLUGIN_ROOT}`. The 
 
 **Converting a page that already has text:** everything that isn't obviously a label becomes AI text. If the user has already written or edited some of it, record their words as `{"me": ...}` pieces, with a word-level diff, and tell them what you attributed to them.
 
+## A markdown box to work in together
+
+When the user wants a document to work on with you (a plan, an outline, notes, a draft), give them a markdown box: a page that's one box of markdown filling the window, colored by who wrote what, which they type into where it is.
+
+1. Run `node "${CLAUDE_PLUGIN_ROOT}/cli.mjs" md <folder>/<name>.html` in the background (or `npx slop-editor md`): it keeps running, as the editor's server. It makes the page if it isn't there (`--title "…"` names it; the file's name otherwise), opens it in the browser (`--no-open` doesn't) and prints its address: give the user that address. If a server already edits that page (`ps aux | grep 'cli.mjs edit\|cli.mjs md'`), use its address instead of starting another. Never stop one you didn't start.
+2. Write in `page.body` of the page's block, as AI text, in markdown: `#` headings, `- ` and `1. ` lists, `|` tables, `![alt](path)` images (paths from the page's folder). The open page takes in each edit as you save the file, keeping what the user typed since.
+3. Everything under "Writing text" below applies: what the user types is theirs, never reword it, and read the file right before each edit.
+4. The page is an ordinary file in the project: ask before committing it.
+
 ## Writing text in a page that has it
 
-- A text is a plain string (AI) or a list mixing strings (AI), `{"me": "..."}` (the user's), `{"ok": "..."}` (AI words the user approved), `{"data": "..."}` (facts, or other people's words quoted) and `{"<id>": "..."}` for the page's own categories. A list is one text, never a list of paragraphs: put a blank line in a text to split it into paragraphs on the page, or give each paragraph its own key (`p1`, `p2`…). Inline markup: `[label](url)`, `**bold**`, `*italic*`, `` `code` ``, `[[key]]`, `{name}`, and `\` to escape. Code in backticks is shown and counted as data: use it only for what's typed or read literally (commands, file names, code), never to set off prose.
+- A text is a plain string (AI) or a list mixing strings (AI), `{"me": "..."}` (the user's), `{"ok": "..."}` (AI words the user approved), `{"data": "..."}` (facts, or other people's words quoted) and `{"<id>": "..."}` for the page's own categories. A list is one text, never a list of paragraphs: put a blank line in a text to split it into paragraphs on the page, or give each paragraph its own key (`p1`, `p2`…). Inline markup: `[label](url)`, `**bold**`, `*italic*`, `` `code` ``, `[[key]]`, `{name}`, and `\` to escape. Code in backticks is shown and counted as data: use it only for what's typed or read literally (commands, file names, code), never to set off prose. In an element with `data-slop-md`, a paragraph that starts with `# ` to `###### ` is a heading and `> ` a quote, lines that start with `- ` (or `* `, `+ `) or `1. ` are a list, and a paragraph of `|` lines with a `|---|` second line is a table. Those marks and pipes don't count as anyone's letters.
 - Write as AI text. Only what the user dictates word for word goes in as `{"me": ...}`.
 - **Categories:** when the user wants someone else's words tracked (a co-author, an editor, a source), add `"_categories": {"<id>": {"label": "...", "color": "#rrggbb"}}` at the top level of the block, and mark their words `{"<id>": "..."}`. When they ask you to mark text as a category, change only who wrote it, never the words. Slop is only ever the AI's words.
 - **Never put a category on your own words.** A category (other than AI) goes only on words that came from that person or source: a quote, something pasted, something dictated, as the category's `about` describes. Your own writing is AI text.
@@ -31,4 +40,4 @@ The slop editor's code and CLI are in this plugin: `${CLAUDE_PLUGIN_ROOT}`. The 
 - Never reword the user's words without asking. Point out typos instead of fixing them.
 - AI text is terse: about half the words you'd naturally use.
 - Don't approve AI text (`ok`) or take approval back unless the user asks. The editor's slop switches do both.
-- If you edit the block by hand while the user might have the editor open: read the file right before each edit, bump `version`, and check that every `"me"` and `"ok"` piece survives word for word (compare the lists of their strings before and after).
+- If you edit the block by hand while the user might have the editor open: read the file right before each edit, bump `version`, and check that every `"me"` and `"ok"` piece survives word for word (compare the lists of their strings before and after). Under `slop-editor edit`, the open page merges your edit in as you save it, keeping what the user typed since their last save (which you can't see). Without the edit server (Vite, or an older version), the tab gets an error on its next save: tell the user to reload it.

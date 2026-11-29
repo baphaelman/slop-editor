@@ -586,7 +586,10 @@ try {
         assert.equal(await get(p, 'how.p1'), 'The agent wrote this.');
     });
 
-    await check('on the page: Enter starts a paragraph, Backspace at its start joins it back', async () => {
+    await check('on the page: Enter breaks the line, Enter twice starts a paragraph, Backspace at its start joins it back', async () => {
+        await p.keyboard.press('Enter');
+        assert.deepEqual(await get(p, 'how.p1'), ['The agent wrote this.', { me: '\n' }]);
+        assert.equal(await p.evaluate(() => document.activeElement.dataset.slop), 'how.p1');
         await p.keyboard.press('Enter');
         await p.keyboard.type('Two');
         assert.deepEqual(await get(p, 'how.p1'), ['The agent wrote this.', { me: '\n\nTwo' }]);
@@ -922,6 +925,421 @@ try {
     });
     await p.close();
 
+    // ---------- markdown blocks (data-slop-md) ----------
+    const md = await fixture();
+    await writeFile(md, listsPage({ version: 1, doc: { body: '# Title\n\nFirst words.\n\n> A quote.' } })
+        .replace(/<div id="auto">[\s\S]*?(?=<script)/, '<article id="doc" data-slop="doc.body" data-slop-md></article>\n'));
+    p = await open(`file://${md}`);
+    // the caret at the start of a block, in the text's one box
+    const into = (sel) => p.$eval(sel, (y) => {
+        y.parentElement.focus();
+        const r = document.createRange();
+        r.setStart(y, 0);
+        getSelection().removeAllRanges();
+        getSelection().addRange(r);
+    });
+    const blocks = () => p.$$eval('#doc > *', (xs) => xs.map((x) => `${x.tagName}:${x.textContent.replace(/\u00a0/g, ' ')}`));
+    await check('data-slop-md draws a text\'s paragraphs as headings, quotes and paragraphs, the marks left out', async () => {
+        assert.deepEqual(await blocks(), ['H1:Title', 'P:First words.', 'BLOCKQUOTE:A quote.']);
+        // one box: the text takes the typing, not each block
+        assert.equal(await p.$eval('#doc', (x) => x.contentEditable), 'true');
+        assert.deepEqual(await p.$$eval('#doc > *', (xs) => xs.map((x) => x.hasAttribute('contenteditable'))), [false, false, false]);
+    });
+    await check('"## " typed at a paragraph\'s start makes it a heading, and the block typed into shows its mark', async () => {
+        await p.click('#doc > p');
+        await p.keyboard.press('Home');
+        await p.keyboard.type('## ');
+        await p.waitForFunction(() => document.querySelector('#doc > h2')?.textContent.replace(/\u00a0/g, ' ') === '## First words.');
+        assert.deepEqual(await get(p, 'doc.body'), ['# Title\n\n', { me: '## ' }, 'First words.\n\n> A quote.']);
+        assert.equal((await p.textContent('#doc > h2 [data-slop-mark]')).replace(/\u00a0/g, ' '), '## ');
+        // its mark changed after the fact: one # more is a smaller heading
+        await p.keyboard.press('Home');
+        await p.keyboard.type('#');
+        await p.waitForFunction(() => document.querySelector('#doc > h3')?.textContent.replace(/\u00a0/g, ' ') === '### First words.');
+        await p.keyboard.press('Backspace');
+        await p.waitForFunction(() => document.querySelector('#doc > h2')?.textContent.replace(/\u00a0/g, ' ') === '## First words.');
+        // every block shows its mark while the box is typed into
+        assert.equal((await p.textContent('#doc > h1')).replace(/\u00a0/g, ' '), '# Title');
+        await into('#doc > blockquote');
+        assert.equal((await p.textContent('#doc > blockquote')).replace(/\u00a0/g, ' '), '> A quote.');
+        // taking the mark out makes it a paragraph again
+        await p.keyboard.press('Delete');
+        await p.keyboard.press('Delete');
+        await p.waitForFunction(() => document.querySelector('#doc > p:last-child')?.textContent === 'A quote.');
+        // and once the box is left, none shows
+        await p.$eval('#doc', (x) => x.blur());
+        await p.waitForFunction(() => document.querySelector('#doc > h1')?.textContent === 'Title');
+        assert.deepEqual(await blocks(), ['H1:Title', 'H2:First words.', 'P:A quote.']);
+    });
+    await check('in a block, Enter breaks the line and Enter twice starts a block', async () => {
+        const inBlock = () => p.evaluate(() => getSelection().anchorNode.parentElement.closest('#doc > *').tagName);
+        await into('#doc > h1');
+        await p.waitForFunction(() => document.querySelector('#doc > h1')?.textContent.replace(/\u00a0/g, ' ') === '# Title');
+        // Enter at a heading's end: a paragraph under it
+        await p.keyboard.press('Meta+ArrowRight');
+        await p.keyboard.press('Enter');
+        assert.deepEqual((await blocks()).slice(0, 2), ['H1:# Title', 'P:']);
+        await p.keyboard.type('Under it');
+        assert.equal(await inBlock(), 'P');
+        assert.deepEqual((await blocks()).slice(0, 2), ['H1:# Title', 'P:Under it']);
+        // in a paragraph, Enter breaks the line
+        await p.keyboard.press('Enter');
+        assert.deepEqual((await blocks()).slice(0, 2), ['H1:# Title', 'P:Under it']);
+        assert.equal(await p.$$eval('#doc > p:first-of-type br', (xs) => xs.length), 2); // the line break, and what holds it open
+        await p.keyboard.press('Backspace');
+        // Enter at a block's start: an empty one before it
+        await p.keyboard.press('Meta+ArrowLeft');
+        await p.keyboard.press('Enter');
+        assert.deepEqual((await blocks()).slice(0, 3), ['H1:# Title', 'P:', 'P:Under it']);
+        await p.keyboard.press('Backspace');
+        assert.deepEqual((await blocks()).slice(0, 2), ['H1:# Title', 'P:Under it']);
+        // and right after a heading's mark, the heading stays one
+        await into('#doc > h1');
+        for (let i = 0; i < 2; i++) await p.keyboard.press('ArrowRight');
+        await p.keyboard.press('Enter');
+        assert.deepEqual((await blocks()).slice(0, 2), ['P:', 'H1:# Title']);
+        assert.equal(await inBlock(), 'H1');
+        await p.keyboard.press('Meta+z');
+        assert.deepEqual((await blocks())[0], 'H1:# Title');
+        assert.equal(await get(p, 'doc.body').then((v) => v.map((x) => (typeof x === 'string' ? x : Object.values(x)[0])).join('').slice(0, 18)), '# Title\nUnder it\n\n');
+    });
+    await check('the box is one: a selection across blocks is typed over, and ⌘A then paste replaces the text', async () => {
+        await into('#doc > h1');
+        await p.keyboard.press('Meta+ArrowRight');
+        await p.keyboard.press('Meta+Shift+ArrowDown');
+        await p.keyboard.type('X');
+        assert.equal((await blocks())[0], 'H1:# TitleX');
+        await p.keyboard.press('Meta+z');
+        await p.waitForFunction(() => document.querySelectorAll('#doc > *').length > 2);
+        const before = await get(p, 'doc.body');
+        await p.keyboard.press('Meta+a');
+        await p.evaluate(() => {
+            const d = new DataTransfer();
+            d.setData('text/plain', '# New\n\nAll **mine**.');
+            document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }));
+        });
+        assert.deepEqual(await get(p, 'doc.body'), [{ me: '# New\n\nAll **mine**.' }]);
+        await p.keyboard.press('Meta+z');
+        assert.deepEqual(await get(p, 'doc.body'), before);
+    });
+    await check('pasted markdown keeps its marks; a heading\'s line is a block, other lines stay in theirs', async () => {
+        await into('#doc > p:last-child');
+        await p.keyboard.press('Meta+ArrowRight');
+        await p.evaluate(() => {
+            const d = new DataTransfer();
+            d.setData('text/plain', '\n\n## Pasted\nSome **bold** words.\nA second line.');
+            document.activeElement.dispatchEvent(new ClipboardEvent('paste', { clipboardData: d, bubbles: true, cancelable: true }));
+        });
+        await p.waitForFunction(() => document.querySelector('#doc > h2:last-of-type')?.textContent.replace(/\u00a0/g, ' ') === '## Pasted');
+        assert.deepEqual((await blocks()).slice(-2), ['H2:## Pasted', 'P:Some bold words.A second line.']);
+        assert.equal(await p.$$eval('#doc > p:last-child br', (xs) => xs.length), 1);
+        assert.equal(await p.$eval('#doc > p:last-child strong', (x) => x.textContent), 'bold');
+    });
+    await p.close();
+
+    // a markdown text's sections: the row over the one the caret is in, its switch for that section only
+    const md2 = await fixture();
+    await writeFile(md2, listsPage({ version: 1, doc: { body: '# Top\n\nIntro.\n\n## One\n\nFirst.\n\n## Two\n\nSecond.' } })
+        .replace(/<div id="auto">[\s\S]*?(?=<script)/, '<article id="doc" data-slop="doc.body" data-slop-md></article>\n'));
+    p = await open(`file://${md2}`);
+    await check('in a markdown text, the row sits over the section the caret is in, and its switch covers that section', async () => {
+        await p.$eval('#doc > p:last-child', (y) => {
+            y.parentElement.focus();
+            const r = document.createRange();
+            r.setStart(y, 0);
+            getSelection().removeAllRanges();
+            getSelection().addRange(r);
+        });
+        await p.waitForFunction(() => !document.querySelector('.slop-float').hidden);
+        await p.waitForTimeout(50);
+        // over the section's heading, or at the screen's top when there's no room above it
+        const rowOver = (sel) => p.evaluate((q) => {
+            const f = document.querySelector('.slop-float');
+            const r = document.querySelector(q).getBoundingClientRect();
+            return [Math.round(f.getBoundingClientRect().top), Math.round(Math.max(8, r.top - f.offsetHeight - 10))];
+        }, sel);
+        const [row, want] = await rowOver('#doc > h2:last-of-type');
+        assert.equal(row, want, 'the row over the section "Two"');
+        assert.match(await p.getAttribute('.slop-float .sp-toggle', 'title'), /^This section/);
+        await p.click('.slop-float .sp-toggle');
+        assert.deepEqual(await get(p, 'doc.body'), ['# Top\n\nIntro.\n\n## One\n\nFirst.\n\n', { ok: '## Two\n\nSecond.' }]);
+        // the caret under "One": its section, and the row moves there
+        await p.$eval('#doc > p:nth-of-type(2)', (y) => { const r = document.createRange(); r.setStart(y, 0); getSelection().removeAllRanges(); getSelection().addRange(r); });
+        await p.waitForFunction(() => document.querySelector('.slop-float .sp-toggle').getAttribute('aria-checked') === 'true');
+        const [row2, want2] = await rowOver('#doc > h2:first-of-type');
+        assert.equal(row2, want2, 'the row over the section "One"');
+        // under the top heading, before any other: the whole text
+        await p.$eval('#doc > p:first-of-type', (y) => { const r = document.createRange(); r.setStart(y, 0); getSelection().removeAllRanges(); getSelection().addRange(r); });
+        await p.click('.slop-float .sp-toggle');
+        assert.deepEqual(await get(p, 'doc.body'), [{ ok: '# Top\n\nIntro.\n\n## One\n\nFirst.\n\n## Two\n\nSecond.' }]);
+    });
+    await check('"## " typed at the start of a new line makes that line a heading, as in markdown', async () => {
+        await p.$eval('#doc > p:last-child', (y) => { const r = document.createRange(); r.selectNodeContents(y); r.collapse(false); getSelection().removeAllRanges(); getSelection().addRange(r); });
+        await p.keyboard.press('Enter');
+        await p.keyboard.type('## Three');
+        await p.waitForFunction(() => document.querySelector('#doc > h2:last-of-type')?.textContent.replace(/\u00a0/g, ' ') === '## Three');
+        assert.deepEqual((await blocks()).slice(-2), ['P:Second.', 'H2:## Three']);
+        // Enter at its end: a new line, under it, is a paragraph again
+        await p.keyboard.press('Enter');
+        await p.keyboard.type('Under.');
+        assert.deepEqual((await blocks()).slice(-3), ['P:Second.', 'H2:## Three', 'P:Under.']);
+        assert.ok((await get(p, 'doc.body')).map((x) => (typeof x === 'string' ? x : Object.values(x)[0])).join('').endsWith('Second.\n## Three\nUnder.'));
+    });
+    await p.close();
+
+    // ---------- a markdown table, with an image in it ----------
+    const GIF = 'data:image/gif;base64,R0lGODlhAQABAAAAACw=';
+    await writeFile(md, listsPage({ version: 1, doc: { body: `# T\n\n| Step | Shot |\n|---|---|\n| one | ![a shot](${GIF}) |\n\nAfter.` } })
+        .replace(/<div id="auto">[\s\S]*?(?=<script)/, '<article id="doc" data-slop="doc.body" data-slop-md></article>\n'));
+    p = await open(`file://${md}`);
+    const src = async () => (await get(p, 'doc.body').then((v) => (typeof v === 'string' ? v : v.map((x) => (typeof x === 'string' ? x : Object.values(x)[0])).join(''))));
+    const cells = () => p.$$eval('#doc tr', (rs) => rs.map((r) => [...r.cells].map((c) => c.querySelector('[data-slop-cell]').textContent)));
+    await check('a "|" paragraph is a table: its cells are typed into where they are, Tab moves, Enter makes a row', async () => {
+        assert.deepEqual(await p.$$eval('#doc > *', (xs) => xs.map((x) => x.tagName)), ['H1', 'TABLE', 'P']);
+        assert.deepEqual(await cells(), [['Step', 'Shot'], ['one', '']]);
+        assert.equal(await p.$eval('#doc td img', (x) => x.alt), 'a shot');
+        // the pipes are in the page, hidden
+        assert.equal(await p.$eval('#doc [data-slop-hide]', (x) => getComputedStyle(x).display), 'none');
+        await p.click('#doc td [data-slop-cell]');
+        await p.keyboard.press('End');
+        await p.keyboard.type(' more|x');
+        assert.ok((await src()).includes('| one more\\|x | ![a shot]'));
+        assert.deepEqual((await cells())[1][0], 'one more|x');
+        // Tab from the header's first cell selects the next one's words
+        await p.click('#doc th [data-slop-cell]');
+        await p.keyboard.press('Tab');
+        assert.equal(await p.evaluate(() => getSelection().toString()), 'Shot');
+        // Enter: an empty row after the header (after its |---| row), the caret in it
+        await p.keyboard.press('Enter');
+        await p.keyboard.type('new');
+        assert.deepEqual((await cells()).map((r) => r[0]), ['Step', 'new', 'one more|x']);
+        assert.ok((await src()).includes('|---|---|\n| new |  |\n| one'));
+        // Backspace in an emptied row takes it out, the caret at the end of the row before; it leaves the pipes next to it
+        for (let i = 0; i < 3; i++) await p.keyboard.press('Backspace');
+        assert.deepEqual((await cells()).map((r) => r[0]), ['Step', '', 'one more|x']);
+        await p.keyboard.press('Backspace');
+        assert.deepEqual((await cells()).map((r) => r[0]), ['Step', 'one more|x']);
+        await p.keyboard.press('Backspace');
+        assert.deepEqual((await cells())[0], ['Step', 'Sho']);
+        await p.keyboard.press('Alt+Backspace');
+        assert.deepEqual((await cells())[0], ['Step', '']);
+        await p.keyboard.press('Backspace');
+        assert.deepEqual((await cells())[0], ['Step', '']);
+        assert.ok((await src()).startsWith('# T\n\n| Step |  |\n|---|---|\n'));
+        await p.keyboard.press('Meta+z');
+        await p.keyboard.press('Meta+z');
+        assert.deepEqual((await cells())[0], ['Step', 'Shot']);
+        // Tab in the last cell makes a row
+        await p.click('#doc tr:last-child td:last-child');
+        await p.keyboard.press('Tab');
+        assert.equal((await cells()).length, 4);
+        await p.keyboard.press('Meta+z');
+        assert.equal((await cells()).length, 3);
+        assert.deepEqual(await p.$$eval('#doc > *', (xs) => xs.map((x) => x.tagName)), ['H1', 'TABLE', 'P']);
+        // with nothing selected, the row marks the cell the caret is in
+        await p.click('#doc th [data-slop-cell]');
+        await p.waitForFunction(() => document.querySelector('.slop-float .sp-assign-label')?.textContent === 'Mark cell as', null, { timeout: 3000 });
+        await p.click('.slop-float .sp-as:has-text("Data & quotes")');
+        const body = await get(p, 'doc.body');
+        assert.deepEqual(body.filter((x) => typeof x === 'object' && x.data).map((x) => x.data), ['Step']);
+        // the row sits over the table, and its switch, like Mark cell as, covers the cell the caret is in
+        await p.evaluate(() => {
+            const y = [...document.querySelectorAll('#doc td [data-slop-cell]')].find((x) => x.textContent.startsWith('one'));
+            y.closest('[contenteditable]').focus();
+            const r = document.createRange();
+            r.selectNodeContents(y);
+            r.collapse(true);
+            getSelection().removeAllRanges();
+            getSelection().addRange(r);
+        });
+        await p.waitForFunction(() => document.querySelector('.slop-float .sp-toggle')?.title.startsWith('This cell'));
+        const [row, want] = await p.evaluate(() => {
+            const f = document.querySelector('.slop-float');
+            const t = document.querySelector('#doc table').getBoundingClientRect();
+            return [Math.round(f.getBoundingClientRect().top), Math.round(Math.min(Math.max(8, t.top - f.offsetHeight - 10), t.bottom - f.offsetHeight))];
+        });
+        assert.equal(row, want, 'the row over the table');
+        await p.click('.slop-float .sp-toggle');
+        const after = await get(p, 'doc.body');
+        assert.deepEqual(after.filter((x) => typeof x === 'object' && x.ok).map((x) => x.ok), ['one'], 'only the cell\'s words are approved');
+        assert.ok(after.some((x) => typeof x === 'string' && x.includes('Shot')), 'the rest of the table is still slop');
+    });
+    await p.close();
+
+    // ---------- a markdown list ----------
+    await writeFile(md, listsPage({ version: 1, doc: { body: '# L\n\n- one\n- two\n\nAfter.' } })
+        .replace(/<div id="auto">[\s\S]*?(?=<script)/, '<article id="doc" data-slop="doc.body" data-slop-md></article>\n'));
+    p = await open(`file://${md}`);
+    const items = () => p.$$eval('#doc li', (xs) => xs.map((x) => x.querySelector('[data-slop-cell]').innerText.replace(/\u00a0/g, ' ').replace(/\n$/, '')));
+    // the caret at the start (or the end) of an element's words
+    const caretIn = (sel, end) => p.$eval(sel, (y, atEnd) => {
+        y.closest('[contenteditable="true"]').focus();
+        const r = document.createRange();
+        r.selectNodeContents(y);
+        r.collapse(!atEnd);
+        getSelection().removeAllRanges();
+        getSelection().addRange(r);
+    }, end);
+    await check('"- " lines are a list: Enter makes an item, Enter in an empty one ends the list, Backspace takes a mark off', async () => {
+        assert.deepEqual(await p.$$eval('#doc > *', (xs) => xs.map((x) => x.tagName)), ['H1', 'UL', 'P']);
+        assert.deepEqual(await items(), ['one', 'two']);
+        assert.equal(await p.$eval('#doc li [data-slop-hide]', (x) => getComputedStyle(x).display), 'none');
+        await caretIn('#doc li:last-child [data-slop-cell]', true);
+        await p.keyboard.type(' more');
+        await p.keyboard.press('Enter');
+        await p.keyboard.type('three');
+        assert.deepEqual(await items(), ['one', 'two more', 'three']);
+        assert.ok((await src()).includes('- one\n- two more\n- three\n\nAfter.'));
+        // Enter in the middle of an item splits it
+        await caretIn('#doc li:first-child [data-slop-cell]', true);
+        await p.keyboard.press('ArrowLeft');
+        await p.keyboard.press('Enter');
+        assert.deepEqual(await items(), ['on', 'e', 'two more', 'three']);
+        await p.keyboard.press('Meta+z');
+        assert.deepEqual(await items(), ['one', 'two more', 'three']);
+        // Enter twice at the end: the list ends in an empty paragraph
+        await caretIn('#doc li:last-child [data-slop-cell]', true);
+        await p.keyboard.press('Enter');
+        assert.deepEqual(await items(), ['one', 'two more', 'three', '']);
+        await p.keyboard.press('Enter');
+        await p.keyboard.type('Para.');
+        assert.deepEqual(await p.$$eval('#doc > *', (xs) => xs.map((x) => x.tagName)), ['H1', 'UL', 'P', 'P']);
+        assert.deepEqual(await items(), ['one', 'two more', 'three']);
+        assert.deepEqual(await p.$$eval('#doc > p', (xs) => xs.map((x) => x.textContent)), ['Para.', 'After.']);
+        // Backspace at an item's start takes its mark off: a line of the item before
+        await caretIn('#doc li:nth-child(2) [data-slop-cell]');
+        await p.keyboard.press('Backspace');
+        assert.deepEqual(await items(), ['one\ntwo more', 'three']);
+        assert.ok((await src()).includes('- one\ntwo more\n- three'));
+        await p.keyboard.press('Meta+z');
+        assert.deepEqual(await items(), ['one', 'two more', 'three']);
+        // "- " typed at a paragraph's start makes a list; "1. " a numbered one, and Enter counts on
+        await caretIn('#doc > p:last-child');
+        await p.keyboard.type('- ');
+        await p.waitForFunction(() => document.querySelectorAll('#doc > ul').length === 2);
+        assert.deepEqual(await p.$$eval('#doc > *', (xs) => xs.map((x) => x.tagName)), ['H1', 'UL', 'P', 'UL']);
+        await caretIn('#doc > p');
+        await p.keyboard.type('1. ');
+        await p.keyboard.press('End');
+        await p.keyboard.press('Enter');
+        await p.keyboard.type('Next.');
+        assert.deepEqual(await p.$$eval('#doc > ol li', (xs) => xs.map((x) => x.innerText)), ['Para.', 'Next.']);
+        assert.ok((await src()).includes('1. Para.\n2. Next.'));
+    });
+    await p.close();
+
+    // ---------- the row over a markdown text: its block's kind, and a table's rows and columns ----------
+    await writeFile(md, listsPage({ version: 1, doc: { body: '# T\n\nWords here.\n\n| A | B |\n|---|---|\n| 1 | 2 |' } })
+        .replace(/<div id="auto">[\s\S]*?(?=<script)/, '<article id="doc" data-slop="doc.body" data-slop-md></article>\n'));
+    p = await open(`file://${md}`);
+    const tags = () => p.$$eval('#doc > *', (xs) => xs.map((x) => x.tagName));
+    await check('the row turns a block into a heading, a quote or a list, and adds a table, its rows and its columns', async () => {
+        await caretIn('#doc > p', true);
+        await p.waitForSelector('.slop-float .sp-turn');
+        assert.equal(await p.$eval('.slop-float .sp-turn', (x) => x.value), 'P');
+        await p.selectOption('.slop-float .sp-turn', 'H2');
+        assert.equal(await src(), '# T\n\n## Words here.\n\n| A | B |\n|---|---|\n| 1 | 2 |');
+        assert.deepEqual(await tags(), ['H1', 'H2', 'TABLE']);
+        // the caret is back in the words, where it was
+        await p.keyboard.type('!');
+        assert.ok((await src()).includes('## Words here.!'));
+        await p.selectOption('.slop-float .sp-turn', 'UL');
+        assert.ok((await src()).includes('\n\n- Words here.!\n\n'));
+        await p.selectOption('.slop-float .sp-turn', 'OL');
+        assert.ok((await src()).includes('\n\n1. Words here.!\n\n'));
+        await p.selectOption('.slop-float .sp-turn', 'P');
+        assert.ok((await src()).includes('\n\nWords here.!\n\n'));
+        await p.keyboard.press('Meta+z');
+        assert.ok((await src()).includes('\n\n1. Words here.!\n\n'));
+        assert.equal(await p.$eval('.slop-float .sp-turn', (x) => x.value), 'OL');
+        // + Table: an empty one after the block, the caret in its first cell
+        await p.click('.slop-float .sp-tool:has-text("+ Table")');
+        await p.keyboard.type('Key');
+        assert.ok((await src()).includes('1. Words here.!\n\n| Key |  |\n|---|---|\n|  |  |\n\n| A | B |'));
+        // in a table: + Column after the caret's, the caret in it
+        await caretIn('#doc table:last-of-type tr:last-child td:first-child [data-slop-cell]', true);
+        await p.waitForSelector('.slop-float .sp-tool:has-text("+ Column")');
+        await p.click('.slop-float .sp-tool:has-text("+ Column")');
+        await p.keyboard.type('x');
+        assert.ok((await src()).endsWith('| A |  | B |\n|---|---|---|\n| 1 | x | 2 |'));
+        await p.click('.slop-float .sp-tool:has-text("− Column")');
+        assert.ok((await src()).endsWith('| A | B |\n|---|---|\n| 1 | 2 |'));
+        await p.click('.slop-float .sp-tool:has-text("+ Row")');
+        await p.keyboard.type('3');
+        assert.ok((await src()).endsWith('| 1 | 2 |\n| 3 |  |'));
+        await p.click('.slop-float .sp-tool:has-text("− Row")');
+        assert.ok((await src()).endsWith('|---|---|\n| 1 | 2 |'));
+        await p.keyboard.press('Meta+z');
+        assert.ok((await src()).endsWith('| 1 | 2 |\n| 3 |  |'));
+    });
+    await p.close();
+
+    // ---------- a markdown text with no headings: the row stays over the box ----------
+    await writeFile(md, listsPage({ version: 1, doc: { body: 'Just words.\n\nMore words, and more.' } })
+        .replace(/<div id="auto">[\s\S]*?(?=<script)/, '<article id="doc" data-slop="doc.body" data-slop-md></article>\n'));
+    p = await open(`file://${md}`);
+    await check('in a markdown text with no heading before the caret, the row sits over the whole box', async () => {
+        await caretIn('#doc > p:last-child', true);
+        await p.waitForFunction(() => !document.querySelector('.slop-float').hidden);
+        await p.waitForTimeout(50);
+        const [row, want] = await p.evaluate(() => {
+            const f = document.querySelector('.slop-float');
+            return [Math.round(f.getBoundingClientRect().top), Math.round(Math.max(8, document.querySelector('#doc').getBoundingClientRect().top - f.offsetHeight - 10))];
+        });
+        assert.equal(row, want);
+    });
+    await p.close();
+
+    // ---------- the Markdown view ----------
+    await writeFile(md, listsPage({ version: 1, doc: { body: ['# T\n\nSome ', { me: '**bold**' }, ' words.\n\n- a\n- b\n\n| A | B |\n|---|---|\n| 1 | 2 |'], one: 'A [link](https://example.com) and `code`.' } })
+        .replace(/<div id="auto">[\s\S]*?(?=<script)/, '<article id="doc" data-slop="doc.body" data-slop-md></article><p id="one" data-slop="doc.one"></p>\n'));
+    p = await open(`file://${md}`);
+    const asText = (sel) => p.$eval(sel, (x) => x.innerText.replace(/\u00a0/g, ' ').replace(/\n$/, ''));
+    await check('the Markdown switch shows every text as it\'s written, typed into that way, and back', async () => {
+        await caretIn('#doc > p', true);
+        await p.keyboard.press('ArrowLeft'); // before the "."
+        await p.keyboard.press('Meta+/');
+        assert.equal(await p.getAttribute('.sp-source', 'aria-checked'), 'true');
+        // the markdown text is one text as written: no blocks, its marks and pipes there (dimmed)
+        assert.equal(await p.$$eval('#doc > p, #doc > ul, #doc > table', (xs) => xs.length), 0);
+        assert.equal(await asText('#doc'), await src());
+        assert.equal(await p.$eval('#doc [data-slop-mark]', (x) => x.textContent), '# ');
+        assert.equal(await asText('#one'), 'A [link](https://example.com) and `code`.');
+        // the caret is where it was in the words: before the "."
+        await p.keyboard.type(' *new*');
+        assert.ok((await src()).includes('Some **bold** words *new*.'));
+        // a column is added by typing it
+        await p.keyboard.press('Meta+ArrowDown');
+        await p.keyboard.press('Enter');
+        await p.keyboard.type('| 3 | 4 |');
+        assert.ok((await src()).endsWith('| 1 | 2 |\n| 3 | 4 |'));
+        // ⌘B makes the selection bold here too
+        await p.$eval('#one', (x) => {
+            x.focus();
+            const t = [...x.querySelectorAll('span')].map((y) => y.firstChild).find((n) => n?.nodeType === 3 && n.data.includes('and'));
+            const r = document.createRange();
+            r.setStart(t, t.data.indexOf('and'));
+            r.setEnd(t, t.data.indexOf('and') + 3);
+            getSelection().removeAllRanges();
+            getSelection().addRange(r);
+        });
+        await p.keyboard.press('Meta+b');
+        assert.equal(await get(p, 'doc.one'), 'A [link](https://example.com) **and** `code`.');
+        assert.equal(await p.evaluate(() => getSelection().toString()), 'and');
+        // back: drawn as it reads again, with what was typed
+        await p.click('.sp-source');
+        assert.equal(await p.getAttribute('.sp-source', 'aria-checked'), 'false');
+        assert.deepEqual(await p.$$eval('#doc > *', (xs) => xs.map((x) => x.tagName)), ['H1', 'P', 'UL', 'TABLE']);
+        assert.equal(await p.$eval('#doc > p em', (x) => x.textContent), 'new');
+        assert.equal(await p.$$eval('#doc tr', (xs) => xs.length), 3);
+        assert.equal(await p.$eval('#one strong', (x) => x.textContent), 'and');
+        // the words typed are mine; the bold that was mine stays mine
+        const pieces = await get(p, 'doc.body');
+        assert.ok(pieces.some((x) => x.me === '**bold**'));
+        assert.ok(pieces.some((x) => x.me?.includes(' *new*')));
+    });
+    await p.close();
+
     // ---------- a page that names where its copy is saved (a host that gives each version its own address) ----------
     await check('with Slop.start({key}), edits saved in the browser follow the page to a new address', async () => {
         const named = (text) => listsPage(text).replace("Slop.start({ edit: 'local' })", "Slop.start({ edit: 'local', key: 'lists-page' })");
@@ -950,8 +1368,8 @@ try {
     });
     try {
         p = await open(url);
-        const stale = await open(url);
-        await check('Save writes the file and bumps its version; a stale tab can\'t overwrite it', async () => {
+        const other = await open(url);
+        await check('Save writes the file and bumps its version; another tab on the page merges it in and saves its own', async () => {
             await panel(p);
             await all(p);
             await p.click(`${field('how.p1')} .sp-toggle`);
@@ -961,12 +1379,18 @@ try {
             const saved = await block(file);
             assert.equal(saved.version, 2);
             assert.deepEqual(saved.how.p1, [{ ok: 'The agent wrote this.' }]);
-            await panel(stale);
-            await all(stale);
-            await stale.click(`${field('how.title')} .sp-toggle`);
-            await stale.click('.sp-save');
-            await stale.waitForFunction(() => /Couldn't save/.test(document.querySelector('.sp-status').textContent));
-            assert.equal((await block(file)).version, 2);
+            await other.waitForFunction(() => JSON.stringify(Slop.get('how.p1')) === '[{"ok":"The agent wrote this."}]');
+            await panel(other);
+            await all(other);
+            await other.click(`${field('how.title')} .sp-toggle`);
+            await other.click('.sp-save');
+            await other.waitForFunction(() => document.querySelector('.sp-save').textContent === 'Saved');
+            const both = await block(file);
+            assert.equal(both.version, 3);
+            assert.deepEqual(both.how.p1, [{ ok: 'The agent wrote this.' }]);
+            assert.deepEqual(both.how.title, [{ ok: 'How it works' }]);
+            await p.waitForFunction(() => JSON.stringify(Slop.get('how.title')) === '[{"ok":"How it works"}]');
+            await other.close();
         });
 
         await check('a paragraph added in a list is saved in its place, and drawn from the file', async () => {
@@ -979,6 +1403,28 @@ try {
             assert.deepEqual(saved.list.p3, [{ me: 'Saved in the middle.' }]);
             await p.reload();
             assert.deepEqual(await p.$$eval('#list > p', (xs) => xs.map((x) => x.textContent)), ['First item.', 'Saved in the middle.', 'Second, all mine.']);
+        });
+
+        await check('an agent writing in the file: the open page merges it in, keeps what was typed and the caret, and ⌘S on the page saves', async () => {
+            await p.click('.sp-mode'); // the bar
+            const x = await p.$('[data-slop="how.p1"]');
+            const box = await x.boundingBox();
+            await p.mouse.click(box.x + box.width - 2, box.y + box.height / 2);
+            await p.keyboard.press('End');
+            await p.keyboard.type(' Mine');
+            const now = await block(file);
+            const agent = { ...now, version: now.version + 1, list: { ...now.list, title: 'A list, by an agent' } };
+            await writeFile(file, (await readFile(file, 'utf8')).replace(/(id="slop-text">)[\s\S]*?(<\/script>)/, `$1\n${JSON.stringify(agent, null, 2)}\n$2`));
+            await p.waitForFunction(() => /The file changed/.test(document.querySelector('.sp-status').textContent));
+            assert.equal(await get(p, 'list.title'), 'A list, by an agent');
+            await p.keyboard.type('!');
+            assert.deepEqual(await get(p, 'how.p1'), [{ ok: 'The agent wrote this.' }, { me: ' Mine!' }]);
+            await p.keyboard.press('Meta+s');
+            await p.waitForFunction(() => document.querySelector('.sp-save').textContent === 'Saved');
+            const saved = await block(file);
+            assert.equal(saved.version, agent.version + 1);
+            assert.equal(saved.list.title, 'A list, by an agent');
+            assert.deepEqual(saved.how.p1, [{ ok: 'The agent wrote this.' }, { me: ' Mine!' }]);
         });
     } finally {
         server.kill();

@@ -237,7 +237,7 @@ html.slop-dark {
 
 /* marking text: shown under the focused text */
 .sp-assign { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-top: 2px; }
-.sp-assign-label { margin-right: 2px; font-size: 0.72rem; color: var(--_ink-3); }
+.sp-assign-label, .sp-blocks-label { margin-right: 2px; font-size: 0.72rem; color: var(--_ink-3); }
 .sp-as { display: inline-flex; align-items: center; gap: 5px; height: 22px; padding: 0 8px 0 6px; border: 1px solid var(--_rule); border-radius: 99px; background: var(--_bg); font-size: 0.72rem; font-weight: 600; color: var(--_ink-2) !important; cursor: pointer; }
 .sp-as i { width: 8px; height: 8px; border-radius: 50%; box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--_ink) 15%, transparent); }
 .sp-as:hover { border-color: var(--_ink-3); color: var(--_ink) !important; }
@@ -292,6 +292,20 @@ html:not(.slop-editing) .slop-empty { display: none !important; }
 .slop-editing [data-slop]:hover, .slop-editing [data-slop-more]:hover { outline: 1px dashed color-mix(in srgb, var(--_accent) 60%, transparent); outline-offset: 3px; border-radius: 2px; }
 .slop-focus { outline: 2px solid var(--_accent) !important; outline-offset: 3px; border-radius: 2px; }
 .slop-copy { outline: 2px dashed var(--_accent) !important; outline-offset: 3px; border-radius: 2px; }
+/* a markdown text (data-slop-md) is one box, whatever blocks it's drawn in */
+.slop-editing [data-slop-md] > [data-slop-more]:hover, [data-slop-md] > .slop-focus { outline: none !important; }
+.slop-live [data-slop-md][contenteditable="true"], .slop-live [data-slop-md][contenteditable="true"]:focus { outline-offset: 8px; border-radius: 6px; }
+/* the mark of the block being typed into ("## "), shown so it can be changed */
+[data-slop-mark] { opacity: 0.45; }
+/* a markdown table's pipes and a list's marks: in the words, hidden; each cell and item is typed into where it is */
+[data-slop-hide] { display: none; }
+/* the Markdown view: a markdown text in the editor's monospace, so a table's pipes line up */
+.slop-source.slop-live [data-slop-md][contenteditable="true"] { font: 0.88em/1.65 var(--slop-mono, ui-monospace, "SF Mono", Menlo, Consolas, monospace); letter-spacing: normal; tab-size: 4; }
+[data-slop-md] table { width: 100%; border-collapse: collapse; font-size: 0.92em; }
+[data-slop-md] th, [data-slop-md] td { padding: 6px 10px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); text-align: left; vertical-align: top; }
+[data-slop-md] th { background: color-mix(in srgb, currentColor 5%, transparent); font-weight: 600; }
+[data-slop-cell] { display: inline; }
+[data-slop-md] img { max-width: 100%; height: auto; vertical-align: top; border-radius: 4px; }
 /* where a new paragraph would go, and what Remove would take */
 .slop-insert-after { position: relative; }
 .slop-insert-after::after { content: ""; position: absolute; left: 0; right: 0; top: calc(100% + 0.5em - 1px); border-top: 2px solid var(--_accent); pointer-events: none; }
@@ -308,6 +322,14 @@ html:not(.slop-editing) .slop-empty { display: none !important; }
 .sp-mini .sp-head > div { flex: 1 1 auto; min-width: 0; }
 .sp-mini .sp-head h2, .sp-mini .sp-status { min-height: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .sp-mini .sp-colors { margin-left: 8px; }
+.sp-colors.sp-source, .sp-mini .sp-colors.sp-source { margin-left: 0; }
+.sp-source .sp-short { display: none; }
+@media (max-width: 420px) {
+  .sp-head { gap: 6px; }
+  .sp-mini .sp-colors { margin-left: 0; }
+  .sp-source .sp-long { display: none; }
+  .sp-source .sp-short { display: inline; }
+}
 .slop-live [contenteditable="true"] { cursor: text; }
 .slop-live [contenteditable="true"]:focus { outline: 2px solid var(--_accent); outline-offset: 3px; border-radius: 2px; }
 .slop-live [data-slop-v] { cursor: default; }
@@ -321,6 +343,13 @@ html:not(.slop-editing) .slop-empty { display: none !important; }
 .slop-float * { box-sizing: border-box; }
 .slop-float button { font-family: inherit; color: inherit; }
 .slop-float .sp-assign { padding: 0; }
+/* in a markdown text: what its block is, and a table's rows and columns */
+.sp-blocks { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.sp-turn-wrap { position: relative; display: inline-flex; color: var(--_ink-3); }
+.sp-turn-wrap::after { content: ""; position: absolute; top: 50%; right: 10px; width: 5px; height: 5px; margin-top: -4px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); pointer-events: none; }
+.sp-turn { -webkit-appearance: none; appearance: none; field-sizing: content; height: 22px; padding: 0 24px 0 9px; border: 1px solid var(--_rule); border-radius: 99px; background: var(--_bg); font: 600 0.72rem var(--_font); color: var(--_ink-2); cursor: pointer; }
+.sp-turn:hover, .sp-turn:focus-visible { border-color: var(--_ink-3); color: var(--_ink); }
+.sp-tool { padding: 0 8px; }
 
 @media (max-width: 900px) {
   .slop-panel { top: auto; left: 8px; right: 8px; bottom: 8px; width: auto; height: 60svh; }

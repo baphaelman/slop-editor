@@ -11,6 +11,46 @@ import slopEditor from './vite.mjs';
 
 const Slop = new Function(`${await readFile(new URL('slop.js', import.meta.url), 'utf8')}\nreturn Slop;`)();
 
+test('markdown tables: a block of "|" lines, its cells\' words between the pipes, less a space of padding', () => {
+    const v = 'Before\n\n| A | B |\n|---|:-:|\n| one | two \\| three |\n|  | x  |\n\nAfter';
+    assert.deepEqual(Slop.blocksOf(v).map((b) => b.tag), ['P', 'TABLE', 'P']);
+    const t = Slop.blocksOf(v)[1];
+    const rows = Slop.cellsOf(v, t.at, t.e);
+    assert.deepEqual(rows.map((r) => r.cells.map(([s, e]) => v.slice(s, e))), [['A', 'B'], ['one', 'two \\| three'], ['', 'x ']]);
+    assert.equal(Slop.blocksOf('| not a table |\nno delimiter')[0].tag, 'P');
+});
+
+test('markdown lists: "- ", "* ", "+ " or "1. " lines, from where a paragraph has one, a line without a mark in the item before', () => {
+    const v = '# General\n- one\n- two\n  more\n\nIntro\n- a\n1. b\n2. c\n\n3. Three\n\ntext\n2. not a list';
+    const tags = Slop.blocksOf(v).map((b) => [b.tag, v.slice(b.at, b.e), b.start]);
+    assert.deepEqual(tags, [
+        ['H1', '# General', undefined], ['UL', '- one\n- two\n  more', undefined], ['P', 'Intro', undefined], ['UL', '- a', undefined],
+        ['OL', '1. b\n2. c', 1], ['OL', '3. Three', 3], ['P', 'text\n2. not a list', undefined],
+    ]);
+    const ul = Slop.blocksOf(v)[1];
+    assert.deepEqual(Slop.itemsOf(v, ul.at, ul.e).map((x) => [v.slice(x.s, x.e), x.n]), [['one', null], ['two\n  more', null]]);
+    // a "* " starting a line is a mark, not italics; elsewhere a * still is
+    assert.equal(Slop.blocksOf('* star\n* **bold** too')[0].tag, 'UL');
+    assert.equal(Slop.readOf('* star *it*').words, '* star it');
+});
+
+test('blocks\' marks, list marks and a table\'s pipes aren\'t letters anyone wrote', () => {
+    const table = '| # | Step |\n|---|---|\n| 1 | Hi |';
+    assert.deepEqual(Slop.makeup([table]).counts, { ai: 8 }); // #, Step, 1, Hi
+    assert.deepEqual(Slop.makeup([table]).allWords, 4);
+    const m = Slop.makeup([[{ me: '## Title\n- one two\n1. three' }, '\n\n> A quote']]);
+    assert.deepEqual(m.counts, { me: 16, ai: 6 });
+    assert.equal(m.allWords, 6);
+    // without a block, nothing changes
+    assert.deepEqual(Slop.makeup(['Plain - words, 1. here']).counts, { ai: 18 });
+});
+
+test('an image reads as one character, and as its alt text', () => {
+    const v = ['See ', { me: '![a cube](shots/1.png)' }, ' here'];
+    assert.equal(Slop.readOf(v).words, 'See ￼ here');
+    assert.deepEqual(Slop.editRead(v, 4, 5, ''), 'See  here');
+});
+
 test('typing makes the new words mine, the rest keeps its author', () => {
     assert.deepEqual(Slop.applyEdit('The cat sat.', 'The black cat sat.'), ['The ', { me: 'black ' }, 'cat sat.']);
     assert.deepEqual(Slop.applyEdit(['A ', { data: '42' }, ' b'], 'A 42 bc'), ['A ', { data: '42' }, ' b', { me: 'c' }]);
@@ -25,6 +65,20 @@ test('typing over a selection makes what\'s typed mine, even a letter that match
     assert.deepEqual(Slop.applyEdit('The cat', 'The cart', undefined, [6, 6]), ['The ca', { me: 'r' }, 't']);
     // and an undo gives the whole word back to the AI
     assert.equal(Slop.applyEdit(['The ', { me: 'c' }, ' sat.'], 'The cat sat.', 'The cat sat.'), 'The cat sat.');
+});
+
+test('markdown blocks: a heading or a quote by how a paragraph starts, its words after the mark', () => {
+    const v = '# Title\n\nWords.\n\n> Quote\n\n##No space\n\n###### ';
+    assert.deepEqual(Slop.blocksOf(v).map((b) => [b.tag, v.slice(b.s, b.e)]), [['H1', 'Title'], ['P', 'Words.'], ['BLOCKQUOTE', 'Quote'], ['P', '##No space'], ['H6', '']]);
+    assert.deepEqual(Slop.blocksOf(v)[0], { tag: 'H1', at: 0, s: 2, e: 7 });
+    // a heading's line is a block of its own without a blank line, as in markdown; other lines stay in their paragraph
+    const w = 'One\nTwo\n## Head\nThree';
+    assert.deepEqual(Slop.blocksOf(w).map((b) => [b.tag, w.slice(b.at, b.e)]), [['P', 'One\nTwo'], ['H2', '## Head'], ['P', 'Three']]);
+    // in an editor, each blank line more is an empty paragraph; for readers they're one gap
+    assert.deepEqual(Slop.paragraphSpans('A\n\n\n\nB', true), [[0, 1], [3, 3], [5, 6]]);
+    assert.deepEqual(Slop.paragraphSpans('A\n\n\n\nB'), [[0, 1], [5, 6]]);
+    // and an odd line break is the paragraph before's last line
+    assert.deepEqual(Slop.paragraphSpans('A\n\n\nB', true), [[0, 2], [4, 5]]);
 });
 
 test('an undo gives the restored words back to whoever wrote them', () => {
@@ -101,6 +155,27 @@ test('rebase: a copy saved in the browser keeps its edits where the author didn\
     assert.deepEqual(Slop.rebase({ a: { x: '1', y: '2' } }, { a: {} }, { a: { x: '1', y: '3' } }), { a: { y: '3' } });
 });
 
+test('mergeLines: an agent\'s edit in the file and the editor\'s own, in one text', () => {
+    const base = '# Title\n\nOne.\n\nTwo.';
+    const mine = [{ me: '# My title' }, '\n\nOne.\n\nTwo.'];
+    const theirs = '# Title\n\nOne.\n\nTwo, longer.\n\nThree.';
+    // each side's lines where only it changed them, with their authors
+    assert.deepEqual(Slop.mergeLines(base, mine, theirs), [{ me: '# My title' }, '\n\nOne.\n\nTwo, longer.\n\nThree.']);
+    // both added at the end: both kept, mine first, a blank line between
+    const clashes = [];
+    assert.deepEqual(Slop.mergeLines('A.', ['A.\n\n', { me: 'Mine.' }], 'A.\n\nTheirs.', clashes), ['A.\n\n', { me: 'Mine.' }, '\n\nTheirs.']);
+    assert.equal(clashes.length, 1);
+    // the same change on both sides is no clash
+    const none = [];
+    assert.equal(Slop.mergeLines('A.', 'A.\nB.', 'A.\nB.', none), 'A.\nB.');
+    assert.equal(none.length, 0);
+    // an approval (authors only) is a change too
+    assert.deepEqual(Slop.mergeLines('A.\nB.', [{ ok: 'A.' }, '\nB.'], 'A.\nB, too.'), [{ ok: 'A.' }, '\nB, too.']);
+    // rebase with it: texts only one side changed are that side's
+    const out = Slop.rebase({ version: 1, a: { x: '1', y: 'Y.' } }, { version: 1, a: { x: [{ me: 'Mine.' }], y: 'Y.' } }, { version: 2, a: { x: '1', y: 'Y, by an agent.' } }, Slop.mergeLines);
+    assert.deepEqual(out, { version: 2, a: { x: [{ me: 'Mine.' }], y: 'Y, by an agent.' } });
+});
+
 test('lists without marking: a group\'s paragraphs in alike elements with one parent', () => {
     const p = (path, parent, attrs, tag = 'P') => ({ path, parent, tag, attrs });
     const found = (...items) => Object.fromEntries(Slop.listsIn(items));
@@ -170,6 +245,34 @@ test('edit: a page that inlines old code gets the current code; one that links i
         assert.equal((await fetch(new URL('/__slop', link), { method: 'POST', body: '{"version":1}', headers: { referer: new URL('/linked.html', link).href } })).status, 403);
     } finally {
         server.kill();
+    }
+});
+
+test('md: makes a markdown box from the playground, its box empty and named after the file, then edits it', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'slop-md-'));
+    const page = path.join(dir, 'plans', 'cube-plan.html');
+    const server = spawn(process.execPath, [new URL('cli.mjs', import.meta.url).pathname, 'md', page, '--no-open', '--port', '5261'], { stdio: ['ignore', 'pipe', 'inherit'] });
+    try {
+        const link = await new Promise((resolve) => server.stdout.on('data', (d) => { const m = /http:\/\/\S+/.exec(String(d)); if (m) resolve(m[0]); }));
+        const html = await readFile(page, 'utf8');
+        assert.deepEqual(JSON.parse(/id="slop-text">([\s\S]*?)<\/script>/.exec(html)[1]), { version: 1, _show: 'colors', page: { body: '' } });
+        assert.match(html, /<title>Cube plan<\/title>/);
+        assert.match(html, /<h1>Cube plan<\/h1>/);
+        assert.ok(html.includes('data-slop="page.body" data-slop-md') && html.includes('cube-plan.html') && !html.includes('playground.html'));
+        // the page links slop.js and slop.css, which the server has
+        assert.equal((await fetch(new URL('/slop.js', link))).status, 200);
+        assert.equal(await fetch(new URL('/__slop', link), { headers: { referer: link } }).then((r) => r.text()), 'slop-editor');
+    } finally {
+        server.kill();
+    }
+    // a page that's there is opened as it is
+    await writeFile(page, (await readFile(page, 'utf8')).replace('"body": ""', '"body": "Kept."'));
+    const again = spawn(process.execPath, [new URL('cli.mjs', import.meta.url).pathname, 'md', page, '--no-open', '--port', '5262'], { stdio: ['ignore', 'pipe', 'inherit'] });
+    try {
+        await new Promise((resolve) => again.stdout.on('data', (d) => { if (/http:\/\//.test(String(d))) resolve(); }));
+        assert.ok((await readFile(page, 'utf8')).includes('"body": "Kept."'));
+    } finally {
+        again.kill();
     }
 });
 
