@@ -1,6 +1,6 @@
 ---
 name: slop-editor
-description: The slop editor. It tracks who wrote every word on an HTML page (the AI, the user, AI text the user approved, facts and quotes, or categories of the page's own), with a Slop-o-meter switch for readers and a local editor where the user reads, fixes and approves the AI's text. Use when the user asks to add the slop editor or Slop-o-meter, to "track what's AI", or to "slopify" a page, or when writing or editing text in a page whose HTML contains id="slop-text".
+description: The slop editor. It tracks who wrote every word on an HTML page (the AI, the user, AI text the user approved, facts and quotes, or categories of the page's own), with a Slop-o-meter switch for readers and a local editor where the user reads, fixes and approves the AI's text. Use when the user asks to add the slop editor or Slop-o-meter, to "track what's AI", or to "slopify" a page, or when writing or editing text in a page whose HTML contains id="slop-text". Also use when the user wants a document to work on together (a plan, an outline, notes, a draft): `slop-editor md` opens a markdown page you both write in.
 ---
 
 # Slop editor
@@ -19,6 +19,15 @@ The slop editor's code and CLI are in this plugin: `${CLAUDE_PLUGIN_ROOT}`. The 
 8. Tell the user how to edit: `node "${CLAUDE_PLUGIN_ROOT}/cli.mjs" edit <page.html>` (or `npx slop-editor edit`). It opens the page with the editor, which saves into the file. Note it in the project's README.
 
 **Converting a page that already has text:** everything that isn't obviously a label becomes AI text. If the user has already written or edited some of it, record their words as `{"me": ...}` pieces, with a word-level diff, and tell them what you attributed to them.
+
+## A markdown box to work in together
+
+When the user wants a document to work on with you (a plan, an outline, notes, a draft), give them a markdown box: a page that's one box of markdown filling the window, colored by who wrote what, which they type into where it is.
+
+1. Run `node "${CLAUDE_PLUGIN_ROOT}/cli.mjs" md <folder>/<name>.html` in the background (or `npx slop-editor md`): it keeps running, as the editor's server. It makes the page if it isn't there (`--title "…"` names it; the file's name otherwise), opens it in the browser (`--no-open` doesn't) and prints its address: give the user that address. If a server already edits that page (`ps aux | grep 'cli.mjs edit\|cli.mjs md'`), use its address instead of starting another. Never stop one you didn't start.
+2. Write in `page.body` of the page's block, as AI text, in markdown: `#` headings, `- ` and `1. ` lists, `|` tables, `![alt](path)` images (paths from the page's folder). The open page takes in each edit as you save the file, keeping what the user typed since.
+3. Everything under "Writing text" below applies: what the user types is theirs, never reword it, and read the file right before each edit.
+4. The page is an ordinary file in the project: ask before committing it.
 
 ## Writing text in a page that has it
 

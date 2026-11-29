@@ -3312,16 +3312,23 @@ const Slop = (() => {
         // above the text, or under it when there's no room
         function paintFloat() {
             if (!liveEl || float.hidden) return;
-            // over a data-slop-md text's whole box, wherever the caret is in it; while the box's top is scrolled away, at the
-            // screen's top, as long as the box is in view
+            // in a data-slop-md text, above the section the caret is in (its heading), what the switch covers; above the
+            // whole box when no heading comes before the caret. While that's scrolled away, at the screen's top, as long
+            // as the section (or the box) is in view
             const box = hostOf(liveEl);
-            const r = box.getBoundingClientRect();
+            const md = box.hasAttribute('data-slop-md');
+            let { top, bottom } = box.getBoundingClientRect();
+            const sec = md && mdSection(liveEl);
+            const all = sec ? shownIn(box) : [];
+            if (sec?.title && all[sec.from] && all[sec.to - 1]) {
+                top = all[sec.from].getBoundingClientRect().top;
+                bottom = all[sec.to - 1].getBoundingClientRect().bottom;
+            }
             const h = float.offsetHeight;
             const w = float.offsetWidth;
-            const top = box !== liveEl ? Math.min(Math.max(8, r.top - h - 10), r.bottom - h)
-                : r.top - h - 10 > 8 ? r.top - h - 10 : r.bottom + 10;
-            float.style.top = `${Math.round(top)}px`;
-            float.style.left = `${Math.round(Math.min(Math.max(8, r.left), innerWidth - w - 8))}px`;
+            const y = md ? Math.min(Math.max(8, top - h - 10), bottom - h) : top - h - 10 > 8 ? top - h - 10 : bottom + 10;
+            float.style.top = `${Math.round(y)}px`;
+            float.style.left = `${Math.round(Math.min(Math.max(8, box.getBoundingClientRect().left), innerWidth - w - 8))}px`;
         }
         addEventListener('scroll', paintFloat, { capture: true, passive: true });
         addEventListener('resize', paintFloat);

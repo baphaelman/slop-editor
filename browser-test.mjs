@@ -1042,7 +1042,7 @@ try {
     await writeFile(md2, listsPage({ version: 1, doc: { body: '# Top\n\nIntro.\n\n## One\n\nFirst.\n\n## Two\n\nSecond.' } })
         .replace(/<div id="auto">[\s\S]*?(?=<script)/, '<article id="doc" data-slop="doc.body" data-slop-md></article>\n'));
     p = await open(`file://${md2}`);
-    await check('in a markdown text, the row sits over the box, and its switch covers the section the caret is in', async () => {
+    await check('in a markdown text, the row sits over the section the caret is in, and its switch covers that section', async () => {
         await p.$eval('#doc > p:last-child', (y) => {
             y.parentElement.focus();
             const r = document.createRange();
@@ -1052,15 +1052,22 @@ try {
         });
         await p.waitForFunction(() => !document.querySelector('.slop-float').hidden);
         await p.waitForTimeout(50);
-        // over the box's top, or at the screen's top when there's no room above it
-        const [row, h, top] = await p.evaluate(() => [document.querySelector('.slop-float').getBoundingClientRect().top, document.querySelector('.slop-float').offsetHeight, document.querySelector('#doc').getBoundingClientRect().top]);
-        assert.equal(Math.round(row), Math.round(Math.max(8, top - h - 10)), 'the row over the box, not the section');
+        // over the section's heading, or at the screen's top when there's no room above it
+        const rowOver = (sel) => p.evaluate((q) => {
+            const f = document.querySelector('.slop-float');
+            const r = document.querySelector(q).getBoundingClientRect();
+            return [Math.round(f.getBoundingClientRect().top), Math.round(Math.max(8, r.top - f.offsetHeight - 10))];
+        }, sel);
+        const [row, want] = await rowOver('#doc > h2:last-of-type');
+        assert.equal(row, want, 'the row over the section "Two"');
         assert.match(await p.getAttribute('.slop-float .sp-toggle', 'title'), /^This section/);
         await p.click('.slop-float .sp-toggle');
         assert.deepEqual(await get(p, 'doc.body'), ['# Top\n\nIntro.\n\n## One\n\nFirst.\n\n', { ok: '## Two\n\nSecond.' }]);
         // the caret under "One": its section, and the row moves there
         await p.$eval('#doc > p:nth-of-type(2)', (y) => { const r = document.createRange(); r.setStart(y, 0); getSelection().removeAllRanges(); getSelection().addRange(r); });
         await p.waitForFunction(() => document.querySelector('.slop-float .sp-toggle').getAttribute('aria-checked') === 'true');
+        const [row2, want2] = await rowOver('#doc > h2:first-of-type');
+        assert.equal(row2, want2, 'the row over the section "One"');
         // under the top heading, before any other: the whole text
         await p.$eval('#doc > p:first-of-type', (y) => { const r = document.createRange(); r.setStart(y, 0); getSelection().removeAllRanges(); getSelection().addRange(r); });
         await p.click('.slop-float .sp-toggle');
@@ -1243,6 +1250,22 @@ try {
         assert.ok((await src()).endsWith('|---|---|\n| 1 | 2 |'));
         await p.keyboard.press('Meta+z');
         assert.ok((await src()).endsWith('| 1 | 2 |\n| 3 |  |'));
+    });
+    await p.close();
+
+    // ---------- a markdown text with no headings: the row stays over the box ----------
+    await writeFile(md, listsPage({ version: 1, doc: { body: 'Just words.\n\nMore words, and more.' } })
+        .replace(/<div id="auto">[\s\S]*?(?=<script)/, '<article id="doc" data-slop="doc.body" data-slop-md></article>\n'));
+    p = await open(`file://${md}`);
+    await check('in a markdown text with no heading before the caret, the row sits over the whole box', async () => {
+        await caretIn('#doc > p:last-child', true);
+        await p.waitForFunction(() => !document.querySelector('.slop-float').hidden);
+        await p.waitForTimeout(50);
+        const [row, want] = await p.evaluate(() => {
+            const f = document.querySelector('.slop-float');
+            return [Math.round(f.getBoundingClientRect().top), Math.round(Math.max(8, document.querySelector('#doc').getBoundingClientRect().top - f.offsetHeight - 10))];
+        });
+        assert.equal(row, want);
     });
     await p.close();
 

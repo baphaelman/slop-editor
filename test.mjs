@@ -248,6 +248,34 @@ test('edit: a page that inlines old code gets the current code; one that links i
     }
 });
 
+test('md: makes a markdown box from the playground, its box empty and named after the file, then edits it', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'slop-md-'));
+    const page = path.join(dir, 'plans', 'cube-plan.html');
+    const server = spawn(process.execPath, [new URL('cli.mjs', import.meta.url).pathname, 'md', page, '--no-open', '--port', '5261'], { stdio: ['ignore', 'pipe', 'inherit'] });
+    try {
+        const link = await new Promise((resolve) => server.stdout.on('data', (d) => { const m = /http:\/\/\S+/.exec(String(d)); if (m) resolve(m[0]); }));
+        const html = await readFile(page, 'utf8');
+        assert.deepEqual(JSON.parse(/id="slop-text">([\s\S]*?)<\/script>/.exec(html)[1]), { version: 1, _show: 'colors', page: { body: '' } });
+        assert.match(html, /<title>Cube plan<\/title>/);
+        assert.match(html, /<h1>Cube plan<\/h1>/);
+        assert.ok(html.includes('data-slop="page.body" data-slop-md') && html.includes('cube-plan.html') && !html.includes('playground.html'));
+        // the page links slop.js and slop.css, which the server has
+        assert.equal((await fetch(new URL('/slop.js', link))).status, 200);
+        assert.equal(await fetch(new URL('/__slop', link), { headers: { referer: link } }).then((r) => r.text()), 'slop-editor');
+    } finally {
+        server.kill();
+    }
+    // a page that's there is opened as it is
+    await writeFile(page, (await readFile(page, 'utf8')).replace('"body": ""', '"body": "Kept."'));
+    const again = spawn(process.execPath, [new URL('cli.mjs', import.meta.url).pathname, 'md', page, '--no-open', '--port', '5262'], { stdio: ['ignore', 'pipe', 'inherit'] });
+    try {
+        await new Promise((resolve) => again.stdout.on('data', (d) => { if (/http:\/\//.test(String(d))) resolve(); }));
+        assert.ok((await readFile(page, 'utf8')).includes('"body": "Kept."'));
+    } finally {
+        again.kill();
+    }
+});
+
 test('pending: categories the user asked an agent to find, and the session hook\'s context', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'slop-pending-'));
     const cats = { bob: { label: 'Bob', about: 'My co-author: the methods section', find: true }, sue: { label: 'Sue' } };
