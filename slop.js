@@ -2923,7 +2923,9 @@ const Slop = (() => {
                     pick.setAttribute('aria-label', 'Turn this block into');
                     pick.title = 'Turn the block the caret is in into a heading, a quote or a list';
                     pick.addEventListener('change', () => turnInto(pick.value));
-                    blockEl.append(pick);
+                    const wrap = el('span', 'sp-turn-wrap'); // its arrow, right after the kind it shows
+                    wrap.append(pick);
+                    blockEl.append(wrap);
                     button('+ Table', 'A table after this block', () => tableDo('new'));
                 }
             }
