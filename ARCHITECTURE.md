@@ -15,7 +15,7 @@ For contributors and their agents. [README.md](README.md) is the reference for p
 | `vite.mjs` | `slop-editor/vite`: a Vite plugin with no imports from Vite. It puts the words file (`src/slopText.json`) in the page as the block, with `slop.js` and `slop.css`; under `vite` it answers the editor's handshake (`GET /__slop`) and saves (`POST`, version-checked, written to a `.saving` file and renamed), and reloads the page when the file changes some other way. A build has no endpoint, so no editor. |
 | `react.mjs` | `slop-editor/react`: `SlopText`, `SlopMeter`, `slopAttrs` and `useSlop`, written with `createElement` so it needs no build. It reads the global `Slop`, so slop.js loads first. |
 | `index.html` | The demo and landing page. It links `slop.js` and `slop.css` instead of inlining them. |
-| `playground.html` | One empty `data-slop-md` text (`page.body`) in a box, for typing or pasting markdown and having an agent write in it under `slop-editor edit`. It links the files. |
+| `playground.html` | One empty `data-slop-md` text (`page.body`) in a box that fills the window, for typing or pasting markdown and having an agent write in it under `slop-editor edit`. Its bar has the meter, **Copy markdown** and **How it works** (the note about `slop-editor edit` only on this machine: `.here`). It links the files, and works on a site with `edit: 'local'` as it is, once the links point where the site serves them. |
 | `landing.html` | A landing page that's one `data-slop-md` text, for pasting a page in and shaping it with markdown on the page. It links the files too. |
 | `test.mjs` | Unit tests of the format. |
 | `browser-test.mjs` | A smoke test of the editor in headless Chrome, on a fixture page of its own (not the demo). |

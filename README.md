@@ -8,7 +8,7 @@ It's honest, not proven. The record is the author's own account, like a byline: 
 
 It's two files (`slop.js` and `slop.css`) with no dependencies and no build step in the page, and works in any HTML page.
 
-**[Try it on the demo page](https://baphaelman.github.io/slop-editor/)**, which is itself tracked by the slop editor. To write together with an agent, `playground.html` is one empty box of markdown: open it with `npx slop-editor edit playground.html`, type or paste, save, and ask your agent to write in it.
+**[Try it on the demo page](https://baphaelman.github.io/slop-editor/)**, which is itself tracked by the slop editor. To write together with an agent, `playground.html` is one empty box of markdown that fills the window: open it with `npx slop-editor edit playground.html`, type or paste, save, and ask your agent to write in it. **Copy markdown** in its bar copies the whole box. It works on a site as it is: link `slop.js` and `slop.css` where the site serves them, and each visitor's words save in their own browser.
 
 ## Install
 
