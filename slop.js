@@ -177,7 +177,7 @@ const Slop = (() => {
             }
             if (c === '`') { st.code = !st.code; mark('code', i, 1); i++; continue; }
             // a "* " that starts a line is a list item's mark, not italics
-            if (c === '*' && !st.code && !(text[i + 1] === ' ' && !st.i && /(^|\n) {0,3}$/.test(text.slice(Math.max(0, i - 4), i)))) {
+            if (c === '*' && !st.code && !(text[i + 1] === ' ' && !st.i && !text.slice(text.lastIndexOf('\n', i - 1) + 1, i).trim())) {
                 if (text[i + 1] === '*') { st.b = !st.b; mark('b', i, 2); i += 2; } else { st.i = !st.i; mark('i', i, 1); i++; }
                 continue;
             }
@@ -255,6 +255,17 @@ const Slop = (() => {
     // as few marks as it takes; every letter and {name} keeps its author, and a mark takes the author of the letter
     // after it (the one before, at the end)
     function restyle(value, start, end, how) {
+        const chars = styledChars(value);
+        const [key, to] = Object.entries(how)[0];
+        const picked = chars.slice(start, end);
+        const on = key === 'link' ? to : !picked.filter((c) => !c.v).every((c) => c[key]);
+        picked.forEach((c) => { c[key] = on; });
+        return writeChars(chars);
+    }
+    // the words from `start` to `end` (as they read) on their own, with the markup that styles them: what's copied
+    const excerpt = (value, start, end) => writeChars(styledChars(value).slice(start, end));
+    // a text as styled letters, one a letter as it reads (a {name} is one): {c or v (what's written), b, i, code, key, link, by}
+    function styledChars(value) {
         const text = plain(value);
         const authors = authorsByChar(value);
         const chars = [];
@@ -263,10 +274,11 @@ const Slop = (() => {
             if (run.v) chars.push({ ...style, v: text.slice(run.at[0], run.at[0] + run.len), by: authors[run.at[0]] });
             else for (let k = 0; k < run.text.length; k++) chars.push({ ...style, c: run.text[k], by: authors[run.at[k]] });
         });
-        const [key, to] = Object.entries(how)[0];
-        const picked = chars.slice(start, end);
-        const on = key === 'link' ? to : !picked.filter((c) => !c.v).every((c) => c[key]);
-        picked.forEach((c) => { c[key] = on; });
+        return chars;
+    }
+    // styled letters written as a text again, with as few marks as it takes; a mark takes the author of the letter after
+    // it (the one before, at the end)
+    function writeChars(chars) {
         let out = '';
         const who = [];
         const put = (str, by) => { out += str; who.push(...new Array(str.length).fill(by)); };
@@ -296,6 +308,20 @@ const Slop = (() => {
         });
         shift({ b: false, i: false, code: false, key: false, link: null }, chars.at(-1)?.by ?? 'ai');
         return fromChars(out, who);
+    }
+    // the bold, italic, code or link (`key`: b, i, code, link) the caret at k of the words as they read is in or right
+    // after: [start, end) of those words, or null
+    function styledAround(value, k, key) {
+        const on = [];
+        runs(value).forEach((run) => { for (let n = 0; n < (run.v ? 1 : run.text.length); n++) on.push(run[key] ?? null); });
+        const same = (i, j) => (key === 'link' ? on[i]?.href === on[j]?.href : true);
+        const i = k > 0 && on[k - 1] ? k - 1 : on[k] ? k : -1;
+        if (i < 0) return null;
+        let s = i;
+        let e = i + 1;
+        while (s > 0 && on[s - 1] && same(s - 1, i)) s--;
+        while (e < on.length && on[e] && same(e, i)) e++;
+        return [s, e];
     }
     // how far into the words as they read the plain text's character p is: the first one at or after it
     function readAt(value, p) {
@@ -358,7 +384,8 @@ const Slop = (() => {
         for (let i = a; i <= b;) {
             const nl = text.indexOf('\n', i);
             const end = nl < 0 || nl >= b ? b : nl;
-            const k = kindOf(text.slice(i, end));
+            // an indented line with a mark, in a list, is an item nested in it, not another list
+            const k = kind && /^ {2}/.test(text.slice(i, end)) ? '' : kindOf(text.slice(i, end));
             // a list starts at a paragraph's start, after another list, or (bulleted, or from 1) in a paragraph
             if (k && k !== kind && (i === a || kind || k === 'UL' || /^ {0,3}1[.)]/.test(text.slice(i, end)))) {
                 if (i > from) out.push([from, i - 1]);
@@ -418,21 +445,64 @@ const Slop = (() => {
         });
         return rows;
     }
-    // a list block's items: [{from, s, e, n}] of the plain text. An item is its line from `from`, its words from `s`
-    // (after the mark) to `e`, with the lines after it that have no mark; `n`, a numbered item's number
+    // lists nest: two spaces of indent before a mark are a level, an item at most one level under the one before it.
+    // Each item's bullet by its level (•, ◦, ▪), or its number: the first of a numbered run at a level is as written,
+    // the rest count on. [{ind (spaces before the mark), n (a numbered item's number), item (false: a line in a cell
+    // that isn't one, which ends the list)}] → each with `depth`, `kind` ('UL', 'OL' or '') and `mark` (what it shows)
+    const NESTED = /^( *)(?:[-*+]|(\d{1,9})[.)]) /;
+    const BULLETS = ['•', '◦', '▪'];
+    function nest(list) {
+        const levels = []; // at each level, the run of items it's in: {kind, n}
+        let prev = -1;
+        return list.map((x) => {
+            if (!x.item) { levels.length = 0; prev = -1; return Object.assign(x, { depth: 0, kind: '', mark: '' }); }
+            const depth = Math.min(Math.floor(x.ind / 2), prev + 1);
+            const kind = x.n == null ? 'UL' : 'OL';
+            const n = kind === 'OL' && levels[depth]?.kind === 'OL' ? levels[depth].n + 1 : x.n;
+            levels.length = depth;
+            levels[depth] = { kind, n };
+            prev = depth;
+            return Object.assign(x, { depth, kind, mark: kind === 'UL' ? BULLETS[depth % 3] : `${n}.` });
+        });
+    }
+    // a list block's items: [{from, s, e, n, ind, depth, kind, mark}] of the plain text. An item is its line from
+    // `from`, its words from `s` (after the indent and the mark) to `e`, with the lines after it that have no mark;
+    // `n`, a numbered item's number as written
     const itemsOf = (text, at, e) => memo(text, `items${at},${e}`, () => itemsNow(text, at, e));
     function itemsNow(text, at, e) {
         const items = [];
         for (let i = at; i <= e;) {
             const nl = text.indexOf('\n', i);
             const end = nl < 0 || nl >= e ? e : nl;
-            const m = ITEM.exec(text.slice(i, end));
-            if (m || !items.length) items.push({ from: i, s: i + (m ? m[0].length : 0), e: end, n: m?.[1] == null ? null : +m[1] });
+            const m = NESTED.exec(text.slice(i, end));
+            if (m || !items.length) items.push({ from: i, s: i + (m ? m[0].length : 0), e: end, n: m?.[2] == null ? null : +m[2], ind: m ? m[1].length : 0, item: true });
             else items.at(-1).e = end;
             if (end >= e) break;
             i = end + 1;
         }
-        return items;
+        return nest(items);
+    }
+    // a table cell's lines, split at its <br>s: [{from, s, to, ind, depth, kind, mark}] of the plain text. A line that
+    // starts with "- ", "+ " or "1. " (after two spaces a level, nested) is a list's item, its words from `s`, after the
+    // mark (`mark`: what it shows, as `nest` has it). A cell with none is one line
+    const CELL_ITEM = /^( *)(?:[-+]|(\d{1,9})[.)]) /;
+    const linesIn = (value, s, e) => memo(value, `lines${s},${e}`, () => linesNow(value, s, e));
+    function linesNow(value, s, e) {
+        const text = plain(value);
+        const line = (from, to) => {
+            const m = CELL_ITEM.exec(text.slice(from, to));
+            return { from, s: from + (m ? m[0].length : 0), to, ind: m ? m[1].length : 0, n: m?.[2] == null ? null : +m[2], item: Boolean(m) };
+        };
+        if (!text.slice(s, e).includes('<')) return nest([line(s, e)]);
+        const out = [];
+        let from = s;
+        runs(slice(value, s, e)).forEach((run) => {
+            if (run.v !== '\n') return;
+            out.push(line(from, s + run.at[0]));
+            from = s + run.at[0] + run.len;
+        });
+        out.push(line(from, e));
+        return nest(out);
     }
     const slice = (value, s, e) => (typeof value === 'string' ? value.slice(s, e)
         : memo(value, `slice${s},${e}`, () => fromChars(plain(value).slice(s, e), authorsByChar(value).slice(s, e))));
@@ -523,7 +593,11 @@ const Slop = (() => {
         blocksOf(value).forEach((b) => {
             let at = b.at;
             if (b.tag === 'TABLE') {
-                cellsOf(text, b.at, b.e).forEach((row) => row.cells.forEach(([s, e]) => { add(at, s); at = e; }));
+                cellsOf(text, b.at, b.e).forEach((row) => row.cells.forEach(([s, e]) => {
+                    add(at, s);
+                    at = e;
+                    linesIn(value, s, e).forEach((l) => add(l.from, l.s));
+                }));
                 add(at, b.e);
             } else if (b.tag === 'UL' || b.tag === 'OL') itemsOf(text, b.at, b.e).forEach((item) => { add(at, item.s); at = item.e; });
             else add(b.at, b.s);
@@ -646,40 +720,26 @@ const Slop = (() => {
         return out;
     }
 
-    // a text both the editor and the file changed since `base` (an agent wrote in it while it was open): line by line
-    // (diff3), each line with its authors. Where only one side changed lines, that side's; where both changed the same
-    // lines, both, mine first and a blank line between, so nobody's words are lost. `clashes` counts those
-    function mergeLines(base, mine, theirs, clashes = []) {
-        const isText = (v) => typeof v === 'string' || Array.isArray(v);
-        if (!isText(mine) || !isText(theirs)) return theirs;
-        // [{s, a: authors, nl: the line break's author}], a line's key its words and authors
-        const lines = (v) => {
-            const s = plain(v ?? '');
-            const a = authorsByChar(v ?? '');
-            const out = [];
-            let i = 0;
-            s.split('\n').forEach((line, j, all) => {
-                out.push({ s: line, a: a.slice(i, i + line.length), nl: j < all.length - 1 ? a[i + line.length] : null });
-                i += line.length + 1;
-            });
-            return out.map((x) => ({ ...x, key: `${x.s}\u0000${x.a.join()}` }));
-        };
-        const o = lines(isText(base) ? base : '');
-        const m = lines(mine);
-        const t = lines(theirs);
-        // for each line of o, the line of x it matches in a longest common subsequence (or -1)
+    // three versions of a list of tokens ({s, a: authors}, matched by words and authors), merged (diff3): where only one
+    // side changed tokens, that side's; where both changed them apart, both changes. Where both changed the same ones,
+    // `both(O, A, B, sa, sb)` decides: the stretch of base, mine and theirs, and what each side replaced in it
+    // ({from, to} of O, and its own tokens there). `near`: changes right next to each other, with nothing unchanged
+    // between them, go to `both` too (words: "Title" made "Mine" on one side and "Title screen" on the other)
+    function diff3(o, m, t, both, near = false) {
+        const key = (x) => (x.key ??= `${x.s}\u0000${x.a.join()}`);
+        // for each token of o, the token of x it matches in a longest common subsequence (or -1)
         const match = (x) => {
             const L = Array.from({ length: o.length + 1 }, () => new Array(x.length + 1).fill(0));
-            for (let i = o.length - 1; i >= 0; i--) for (let j = x.length - 1; j >= 0; j--) L[i][j] = o[i].key === x[j].key ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
+            for (let i = o.length - 1; i >= 0; i--) for (let j = x.length - 1; j >= 0; j--) L[i][j] = key(o[i]) === key(x[j]) ? L[i + 1][j + 1] + 1 : Math.max(L[i + 1][j], L[i][j + 1]);
             const at = new Array(o.length).fill(-1);
             for (let i = 0, j = 0; i < o.length && j < x.length;) {
-                if (o[i].key === x[j].key) { at[i] = j; i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++;
+                if (key(o[i]) === key(x[j])) { at[i] = j; i++; j++; } else if (L[i + 1][j] >= L[i][j + 1]) i++; else j++;
             }
             return at;
         };
         const inM = match(m);
         const inT = match(t);
-        const eq = (x, y) => x.length === y.length && x.every((l, i) => l.key === y[i].key);
+        const eq = (x, y) => x.length === y.length && x.every((l, i) => key(l) === key(y[i]));
         const out = [];
         for (let i = 0, a = 0, b = 0; ;) {
             if (i < o.length && inM[i] === a && inT[i] === b) { out.push(m[a]); i++; a++; b++; continue; }
@@ -689,27 +749,105 @@ const Slop = (() => {
             const O = o.slice(i, k);
             const A = m.slice(a, ka);
             const B = t.slice(b, kb);
-            // what each side replaced, between the lines it kept at the start and the end: apart, both go in
+            // what each side replaced, between the tokens it kept at the start and the end: apart, both go in
             const span = (X) => {
                 let p = 0;
                 let q = 0;
-                while (p < O.length && p < X.length && O[p].key === X[p].key) p++;
-                while (q < O.length - p && q < X.length - p && O[O.length - 1 - q].key === X[X.length - 1 - q].key) q++;
+                while (p < O.length && p < X.length && key(O[p]) === key(X[p])) p++;
+                while (q < O.length - p && q < X.length - p && key(O[O.length - 1 - q]) === key(X[X.length - 1 - q])) q++;
                 return { from: p, to: O.length - q, lines: X.slice(p, X.length - q) };
             };
-            const [x, y] = [span(A), span(B)].sort((u, v) => u.from - v.from || u.to - v.to);
-            const apart = x.to <= y.from && !(x.from === x.to && y.from === y.to && x.from === y.from);
+            const sa = span(A);
+            const sb = span(B);
+            const [x, y] = [sa, sb].sort((u, v) => u.from - v.from || u.to - v.to);
+            const apart = (near ? x.to < y.from : x.to <= y.from) && !(x.from === x.to && y.from === y.to && x.from === y.from);
             if (eq(O, A)) out.push(...B);
             else if (eq(O, B) || eq(A, B)) out.push(...A);
             else if (apart) out.push(...O.slice(0, x.from), ...x.lines, ...O.slice(x.to, y.from), ...y.lines, ...O.slice(y.to));
-            else {
-                clashes.push(1);
-                const gap = A.at(-1)?.s.trim() && B[0]?.s.trim() ? [{ s: '', a: [], nl: 'ai' }] : [];
-                out.push(...A, ...gap, ...B);
-            }
+            else out.push(...both(O, A, B, sa, sb));
             [i, a, b] = [k, ka, kb];
             if (k >= o.length) break;
         }
+        return out;
+    }
+    // a text both the editor and the file changed since `base` (an agent wrote in it while it was open), merged line by
+    // line, each line with its authors. Where only one side changed lines, that side's. Where both added lines at one
+    // place, both, mine first. Where both changed the same line, it's merged cell by cell (a table's row) or word by word,
+    // and where both changed the same cell or words, one side's is kept: `prefer`'s ('mine', or 'theirs'), and `clashes`
+    // gets [start, end) of it in what comes back (the line, or the cell)
+    function mergeLines(base, mine, theirs, clashes = [], prefer = 'mine') {
+        const isText = (v) => typeof v === 'string' || Array.isArray(v);
+        if (!isText(mine) || !isText(theirs)) return theirs;
+        // [{s, a: authors, nl: the line break's author}]
+        const lines = (v) => {
+            const s = plain(v ?? '');
+            const a = authorsByChar(v ?? '');
+            const out = [];
+            let i = 0;
+            s.split('\n').forEach((line, j, all) => {
+                out.push({ s: line, a: a.slice(i, i + line.length), nl: j < all.length - 1 ? a[i + line.length] : null });
+                i += line.length + 1;
+            });
+            return out;
+        };
+        // a line cut into tokens: a table row's pipes and cells, or words, spaces and marks
+        const cut = (l, re) => {
+            const out = [];
+            let i = 0;
+            (l.s.match(re) ?? []).forEach((s) => { out.push({ s, a: l.a.slice(i, i + s.length) }); i += s.length; });
+            return out;
+        };
+        const ROW = /^\s*\|/;
+        const CELLS = /(?<!\\)\||(?:\\.|[^|\\])+|\\$/g;
+        const WORDS = /[\p{L}\p{N}_'’]+\s*|[^\s\p{L}\p{N}_]\s*|\s+/gu; // a word or mark with the spaces after it
+        const keep = (A, B) => (prefer === 'theirs' ? B : A);
+        // both added at one place: both, mine first. Anything else, `fine`
+        const added = (fine) => (O, A, B, sa, sb) => (sa.from === sa.to && sb.from === sb.to && sa.from === sb.from
+            ? [...O.slice(0, sa.from), ...sa.lines, ...sb.lines, ...O.slice(sa.from)] : fine(O, A, B));
+        // tokens merged word by word, as one token, or null where both changed the same words
+        const words = (O, A, B) => {
+            let clash = false;
+            const r = diff3(O.flatMap((x) => cut(x, WORDS)), A.flatMap((x) => cut(x, WORDS)), B.flatMap((x) => cut(x, WORDS)), added(() => { clash = true; return []; }), true);
+            return clash ? null : [{ s: r.map((x) => x.s).join(''), a: r.flatMap((x) => x.a) }];
+        };
+        const kept = new Map(); // a line of what comes back → where one side's words were kept in it: [[from, to)]
+        // one line both changed: a table's row cell by cell, then word by word in a cell both changed, and prose word by
+        // word. A clash in a cell keeps one side's cell; one in prose (or a row whose cells changed in number), its line
+        function line(o, a, b) {
+            const whole = () => { const l = { ...keep(a, b) }; kept.set(l, [[0, l.s.length]]); return l; };
+            let toks;
+            const lost = new Set();
+            if ([o, a, b].every((l) => ROW.test(l.s))) {
+                const [co, ca, cb] = [o, a, b].map((l) => cut(l, CELLS));
+                if (co.length !== ca.length || ca.length !== cb.length) return whole();
+                toks = diff3(co, ca, cb, added((O, A, B) => {
+                    const w = words(O, A, B);
+                    if (w) return w;
+                    keep(A, B).forEach((x) => lost.add(x));
+                    return keep(A, B);
+                }));
+            } else {
+                toks = words([o], [a], [b]);
+                if (!toks) return whole();
+            }
+            const out = { s: toks.map((x) => x.s).join(''), a: toks.flatMap((x) => x.a), nl: a.nl !== o.nl ? a.nl : b.nl };
+            let i = 0;
+            const at = [];
+            // a cell's words, without the spaces around them
+            toks.forEach((x) => { if (lost.has(x) && x.s !== '|') at.push([i + x.s.length - x.s.trimStart().length, i + x.s.trimEnd().length]); i += x.s.length; });
+            if (at.length) kept.set(out, at);
+            return out;
+        }
+        const out = diff3(lines(isText(base) ? base : ''), lines(mine), lines(theirs), added((O, A, B) => {
+            if (O.length === A.length && O.length === B.length) return O.map((o, i) => line(o, A[i], B[i]));
+            // lines changed in number on both sides: one side's
+            return keep(A, B).map((l) => { const c = { ...l }; kept.set(c, [[0, c.s.length]]); return c; });
+        }));
+        let i = 0;
+        out.forEach((l) => {
+            (kept.get(l) ?? []).forEach(([from, to]) => clashes.push([i + from, i + to]));
+            i += l.s.length + 1;
+        });
         const s = out.map((l) => l.s).join('\n');
         const authors = out.flatMap((l, j) => (j < out.length - 1 ? [...l.a, l.nl ?? 'ai'] : l.a));
         return fromChars(s, authors);
@@ -738,7 +876,7 @@ const Slop = (() => {
         return out;
     }
 
-    const core = { BUILTIN, plain, applyEdit, readOf, editRead, readSpan, restyle, paragraphSpans, blocksOf, cellsOf, itemsOf, structureOf, slice, splice, reslop, unslop, assign, overlay, reattribute, runs, readable, render, makeup, share, percent, repeats, rebase, mergeLines, listsIn, wordsOf, paragraphsOf, vars };
+    const core = { BUILTIN, plain, applyEdit, readOf, editRead, readSpan, restyle, excerpt, styledAround, paragraphSpans, blocksOf, cellsOf, itemsOf, linesIn, structureOf, slice, splice, reslop, unslop, assign, overlay, reattribute, runs, readable, render, makeup, share, percent, repeats, rebase, mergeLines, listsIn, wordsOf, paragraphsOf, vars };
     if (typeof document === 'undefined') return core; // Node (the CLI and the tests) only needs the format
 
     /* ---------- the block ---------- */
@@ -945,7 +1083,17 @@ const Slop = (() => {
     // a table block's rows and cells. Its pipes, padding, line breaks and "|---|" row are there, hidden, so the table's
     // words read as its plain text does and each cell is typed into where it is
     const hidden = (value, s, e, local) => (s < e ? `<span data-slop-hide="">${render(slice(value, s, e), local)}</span>` : '');
-    const cellHtml = (value, s, e, local) => `<span data-slop-cell="">${render(slice(value, s, e), local) || (live.on ? '<br data-slop-end="">' : '')}</span>`;
+    const held = () => (live.on ? '<br data-slop-end="">' : '');
+    // what an item shows before it (its bullet or number) and its level
+    const itemAttrs = (x) => ` data-slop-item="${x.mark}"${x.depth ? ` style="--slop-depth:${x.depth}"` : ''}`;
+    // a cell with a list in it is drawn a line at a time, each a block of its own: an item's mark (and every line break)
+    // hidden, the item's bullet or number drawn by the page (data-slop-item)
+    function cellHtml(value, s, e, local) {
+        const lines = linesIn(value, s, e);
+        if (!lines.some((l) => l.mark)) return `<span data-slop-cell="">${render(slice(value, s, e), local) || held()}</span>`;
+        return `<span data-slop-cell="">${lines.map((l, i) => `<span data-slop-line=""${l.mark ? itemAttrs(l) : ''}>`
+            + `${hidden(value, i ? lines[i - 1].to : l.from, l.s, local)}${render(slice(value, l.s, l.to), local) || held()}</span>`).join('')}</span>`;
+    }
     // Each row's HTML, from the line break before it to its last cell's words: a row with the same words by the same
     // authors as last time is drawn from what it was (unless it fills in a {name}, which may have changed)
     const rowCache = new WeakMap(); // element → {was, now}: {row's words and authors: its HTML}, last fill's and this one's
@@ -989,7 +1137,7 @@ const Slop = (() => {
     function listHtml(value, b, local) {
         let at = b.at;
         return itemsOf(plain(value), b.at, b.e).map((item) => {
-            const h = `<li>${hidden(value, at, item.s, local)}${cellHtml(value, item.s, item.e, local)}</li>`;
+            const h = `<li${itemAttrs(item)}>${hidden(value, at, item.s, local)}${cellHtml(value, item.s, item.e, local)}</li>`;
             at = item.e;
             return h;
         }).join('');
@@ -1197,6 +1345,8 @@ const Slop = (() => {
         drop: (k) => { try { area().removeItem(k); } catch { /* optional */ } },
     });
     const store = storage(() => localStorage);
+    // where the browser editor keeps its saved copy: this browser, unless the page gives a store of its own (start's `store`)
+    const copies = () => config.store ?? store;
     const session = storage(() => sessionStorage); // this tab only: the unsaved draft
     // what readers see is the page's choice, "nothing" unless it says otherwise. While the editor is open, its
     // author sees the colors whatever readers get, until they switch them off to compare (editColors)
@@ -1369,18 +1519,26 @@ const Slop = (() => {
         sourceBtn.addEventListener('pointerdown', (e) => e.preventDefault()); // the caret stays in the text it's in
         sourceBtn.addEventListener('click', () => setSource(!live.source));
 
+        // `action`: {label, run}, or a list of them
         function status(msg, kind = '', action) {
             statusEl.textContent = msg;
             statusEl.dataset.kind = kind;
-            if (!action) return;
-            const b = el('button', 'sp-link', esc(action.label));
-            b.type = 'button';
-            b.addEventListener('click', action.run);
-            statusEl.append(' · ', b);
+            [action].flat().filter(Boolean).forEach((a) => {
+                const b = el('button', 'sp-link', esc(a.label));
+                b.type = 'button';
+                b.addEventListener('pointerdown', (e) => e.preventDefault()); // the caret stays where it is
+                b.addEventListener('click', a.run);
+                statusEl.append(' · ', b);
+            });
         }
-        const savedStatus = () => (mode === 'local'
-            ? status('Saved in this browser', '', { label: 'Reset', run: reset })
-            : status(`Saved · version ${text.version}`));
+        const savedStatus = () => {
+            clash = null;
+            if (mode === 'local') status('Saved in this browser', '', { label: 'Reset', run: reset });
+            else status(`Saved · version ${text.version}`);
+        };
+        // where the file and the editor changed the same words, and one side's were kept: {places: [{path, s, e}], n,
+        // theirs: what the text would be with the file's kept there}, until a save. The status line says so
+        let clash = null;
 
         /* one history for every change to the words or who wrote them: typing (on the page or in a box), a switch, a
            mark, a revert, a category deleted. ⌘Z undoes the last step wherever the focus is, and ⌘⇧Z does it again. A
@@ -1505,20 +1663,25 @@ const Slop = (() => {
            what it approved, where the words are still as it left them, so what was approved before stays approved; with
            none of that left, it makes every approved word slop again. `id` names the switch, `what` (a string or a
            function) the texts, and `scope` (a function) says in its tooltip what it covers. `range` (a function giving
-           [start, end) of the plain text) narrows it to part of its one text: a section of a data-slop-md text */
+           [start, end) of the plain text, or a list of them) narrows it to part of its one text: a section of a
+           data-slop-md text, a cell, the cells picked. `at` (a function giving where the caret is, as `withUndo` takes
+           it): a switch on the page, which keeps the caret and selection in the text */
         const approvals = new Map(); // path → {by, was, now}: the last switch that approved it, and the text before and after
-        function control(paths, what, { after, id = what, scope, range } = {}) {
+        function control(paths, what, { after, id = what, scope, range, at } = {}) {
             const c = el('span', 'sp-ctl', '<span class="sp-pie" role="img"></span>'
                 + '<button type="button" class="sp-toggle" role="switch"><span class="sp-switch" aria-hidden="true"></span>slop</button>');
             const toggle = c.querySelector('.sp-toggle');
+            // on the page, the caret and the selection stay in the text, and come back after the change
+            if (at) toggle.addEventListener('pointerdown', (e) => e.preventDefault());
             toggle.addEventListener('click', (e) => {
                 e.preventDefault(); // in a section's summary, don't open or close it
                 const on = toggle.getAttribute('aria-checked') === 'true';
                 const ps = paths();
                 const name = typeof what === 'function' ? what() : what;
                 const by = typeof id === 'function' ? id() : id;
-                const rg = range?.();
-                const within = (v, fn) => (rg ? splice(v, rg[0], rg[1], fn(slice(v, rg[0], rg[1]))) : fn(v));
+                const rgs = rangesOf(range?.());
+                // approving and making slop change only authors, so each range stays where it is
+                const within = (v, fn) => (rgs ? rgs.reduce((x, [s, t]) => splice(x, s, t, fn(slice(x, s, t))), v) : fn(v));
                 const mine = on ? [] : ps.filter((p) => approvals.get(p)?.by === by && approvals.get(p).now === JSON.stringify(get(p)));
                 const done = withUndo(on ? `Approved ${name}` : `Back to slop: ${name}`, () => ps.forEach((p) => {
                     const was = get(p);
@@ -1527,7 +1690,7 @@ const Slop = (() => {
                         if (JSON.stringify(get(p)) !== JSON.stringify(was)) approvals.set(p, { by, was, now: JSON.stringify(get(p)) });
                     } else if (!mine.length) set(p, within(was, reslop));
                     else if (mine.includes(p)) set(p, approvals.get(p).was);
-                }));
+                }), at?.() ?? null);
                 if (done) after?.(on);
             });
             c.pie = c.querySelector('.sp-pie');
@@ -1538,9 +1701,11 @@ const Slop = (() => {
             controls.push({ el: c, paths });
             return c;
         }
+        // a switch's range: [start, end), or a list of them (cells picked in a table), or nothing (the whole text)
+        const rangesOf = (rg) => (!rg ? null : Array.isArray(rg[0]) ? rg : [rg]);
         function paintControl({ el: c, paths }, cats) {
-            const rg = c.range?.();
-            const m = makeup(paths().map((p) => valueAt(text, p) ?? '').map((v) => (rg ? slice(v, rg[0], rg[1]) : v))); // a text just taken out is painted once more
+            const rgs = rangesOf(c.range?.());
+            const m = makeup(paths().map((p) => valueAt(text, p) ?? '').flatMap((v) => (rgs ? rgs.map(([s, e]) => slice(v, s, e)) : [v]))); // a text just taken out is painted once more
             const { pie } = c;
             pie.style.background = gradient(m, cats);
             pie.title = breakdown(m, cats);
@@ -2164,12 +2329,14 @@ const Slop = (() => {
             e.clipboardData.setData(CLIP, JSON.stringify(clip));
             if (e.type === 'cut') document.execCommand('delete'); // as an edit, so ⌘Z brings it back
         }
+        // words copied from a text: {words (as written, markup and all), authors, shown (as they read, when copied from
+        // the page)}, or null
         function pastedIn(e) {
             const words = (e.clipboardData?.getData('text/plain') ?? '').replace(/\r\n?/g, '\n');
             let c = clip;
             try { c = JSON.parse(e.clipboardData.getData(CLIP)) ?? clip; } catch { /* plain text only */ }
-            if (!c || c.words !== words || !Array.isArray(c.authors) || c.authors.length !== words.length) return null;
-            return { words, authors: c.authors.map((a) => (typeof a === 'string' && a ? a : 'me')) };
+            if (!c || (c.words !== words && c.shown !== words) || typeof c.words !== 'string' || !Array.isArray(c.authors) || c.authors.length !== c.words.length) return null;
+            return { words: c.words, authors: c.authors.map((a) => (typeof a === 'string' && a ? a : 'me')), shown: c.words !== words };
         }
 
         /* the views */
@@ -2257,16 +2424,26 @@ const Slop = (() => {
             });
             input.addEventListener('input', (e) => {
                 const restoring = /^history(Undo|Redo)$/.test(e.inputType);
-                const pasted = e.inputType === 'insertFromPaste' ? input.pasted : null;
+                const pasted = e.inputType === 'insertFromPaste' || input.pasted?.shown ? input.pasted : null;
                 edit(paths(), input, restoring, restoring || e.isComposing || /Composition/.test(e.inputType) ? undefined : input.at, pasted);
                 input.at = undefined;
                 input.pasted = null;
             });
             input.addEventListener('copy', (e) => copyOut(e, input, paths()[0]));
             input.addEventListener('cut', (e) => copyOut(e, input, paths()[0]));
-            input.addEventListener('paste', (e) => { input.pasted = pastedIn(e); });
+            input.addEventListener('paste', (e) => {
+                input.pasted = pastedIn(e);
+                // copied from the page: the box has the words as written, so that's what goes in
+                if (input.pasted?.shown) { e.preventDefault(); document.execCommand('insertText', false, input.pasted.words); }
+            });
             ['select', 'selectionchange', 'keyup', 'pointerup'].forEach((t) => input.addEventListener(t, () => assignLabel(input)));
-            input.addEventListener('focus', () => { focus(path, all, input, wrap); showAssign(wrap, input, paths()); });
+            input.addEventListener('focus', () => {
+                focus(path, all, input, wrap);
+                showAssign(wrap, input, paths());
+                if (!pressed) revealCaret(paths()[0], input); // a click's caret is scrolled to on the click
+            });
+            input.addEventListener('click', () => revealCaret(paths()[0], input));
+            input.addEventListener('keyup', (e) => { if (/^(Arrow|Page|Home|End)/.test(e.key)) revealCaret(paths()[0], input); });
             input.addEventListener('blur', () => {
                 mark(false);
                 // after the click that moved the focus lands: removing these first would move what's being clicked
@@ -2553,14 +2730,46 @@ const Slop = (() => {
                 if (tries < 10) requestAnimationFrame(() => { if (state.focus?.paths === paths) mark(true, paths, true, tries + 1); });
                 return;
             }
-            // scroll whatever holds it (the window, or a panel of the page's that scrolls on its own) to bring it to
-            // the middle of what's visible, unless it's already well in view
+            // a text taller than the screen (a markdown one): the box's caret is what's scrolled to, once it's placed
+            if (tall(target)) return;
+            bring(target, target.getBoundingClientRect());
+        }
+        // what's visible of whatever holds an element (the window, or a panel of the page's that scrolls on its own)
+        function seen(target) {
             const box = scroller(target);
-            const r = target.getBoundingClientRect();
             const top = box ? Math.max(box.getBoundingClientRect().top, 0) : 0;
             const bottom = Math.min(box ? box.getBoundingClientRect().bottom : innerHeight, innerWidth <= 900 ? aside.getBoundingClientRect().top : innerHeight);
+            return { box, top, bottom };
+        }
+        const tall = (target) => { const { top, bottom } = seen(target); return target.getBoundingClientRect().height > (bottom - top) * 0.8; };
+        // scroll so that `r` (a rectangle in `target`) is in the middle of what's visible, unless it's already well in view
+        function bring(target, r) {
+            const { box, top, bottom } = seen(target);
             const pad = Math.min(120, (bottom - top) / 5); // room for a header that stays put
             if (r.top < top + pad || r.bottom > bottom - 8) (box ?? window).scrollBy({ top: r.top - (top + bottom - r.height) / 2, behavior: 'smooth' });
+        }
+        // where the character at p of a text's plain text is on the page: {x (the element showing it), r (its rectangle)}
+        function onPageAt(path, p) {
+            const owner = elementsOf(path).find((y) => y.dataset.slop === path);
+            const value = valueAt(text, path);
+            if (!owner || value === undefined) return null;
+            const spans = spansIn(owner, value);
+            const j = Math.max(0, spans.findIndex(([, b]) => p <= b));
+            const x = shownAt(owner, j) ?? owner;
+            if (!spans[j]) return { x, r: x.getBoundingClientRect() };
+            const { at } = readOf(value);
+            const k = at.filter((m) => m >= spans[j][0] && m < Math.min(p, spans[j][1])).length;
+            const range = document.createRange();
+            try { range.setStart(...pointAt(x, k)); } catch { return { x, r: x.getBoundingClientRect() }; }
+            const r = range.getClientRects()[0] ?? range.startContainer.parentElement?.getBoundingClientRect();
+            return { x, r: r && (r.height || r.width) ? r : x.getBoundingClientRect() };
+        }
+        // a box's caret, on the page: scrolled to when the text is taller than the screen
+        function revealCaret(path, input) {
+            const owner = elementsOf(path)[0];
+            if (!owner || !tall(owner)) return;
+            const at = onPageAt(path, input.selectionStart);
+            if (at) bring(at.x, at.r);
         }
         // the nearest element around `el` that scrolls, or null for the window
         function scroller(el) {
@@ -2607,7 +2816,8 @@ const Slop = (() => {
         }
 
         // the box of a text being typed into on the page, scrolled to in the panel without taking the focus
-        function seek(path) {
+        // `p`: where the caret is in its plain text. A box taller than the panel is scrolled to that line
+        function seek(path, p) {
             const find = () => [...body.querySelectorAll('.sp-field')].find((x) => x.paths().includes(path));
             if (!find() || state.tab === 'hidden') {
                 state.tab = state.tab === 'slop' && hasSlop(path) ? 'slop' : 'all';
@@ -2616,9 +2826,28 @@ const Slop = (() => {
             }
             const f = find();
             if (!f) return;
-            f.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+            const view = body.getBoundingClientRect();
+            const line = p != null && f.getBoundingClientRect().height > view.height * 0.8 && lineIn(f, p);
+            if (line) {
+                if (line.top < view.top + 40 || line.bottom > view.bottom - 40) body.scrollBy({ top: line.top - (view.top + view.bottom - line.height) / 2, behavior: 'smooth' });
+                f.input.setSelectionRange(p, p); // where the caret goes if the box is clicked into, as on the page
+            } else f.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
             f.classList.add('sp-flash');
             setTimeout(() => f.classList.remove('sp-flash'), 900);
+        }
+        // the rectangle of the line the character at p is on, in a text's box (from its colored copy, which wraps as it does)
+        function lineIn(f, p) {
+            const walk = document.createTreeWalker(f.mirror, NodeFilter.SHOW_TEXT);
+            let n = 0;
+            for (let t = walk.nextNode(); t; t = walk.nextNode()) {
+                if (p <= n + t.length) {
+                    const r = document.createRange();
+                    r.setStart(t, p - n);
+                    return r.getClientRects()[0] ?? t.parentElement.getBoundingClientRect();
+                }
+                n += t.length;
+            }
+            return null;
         }
         const grow = (x) => { x.style.height = 'auto'; x.style.height = `${x.scrollHeight + 2}px`; };
 
@@ -2712,13 +2941,14 @@ const Slop = (() => {
             const sp = spot(shownIn(owner)[j]);
             return sp.s + (k ? readSpan(sp.part, 0, k)[1] : 0);
         }
-        // the selection across blocks replaced with what's typed (mine), as one edit
-        function replaceAcross(owner, [from, to], words, raw) {
+        // the selection across blocks replaced with what's typed (mine), as one edit. `who`: words copied from a text,
+        // markup and all, with their authors
+        function replaceAcross(owner, [from, to], words, raw, who) {
             const path = owner.dataset.slop;
             const s = plainAt(owner, from);
             const e = plainAt(owner, to);
-            const typed = raw ? words.replace(/\{/g, '\\{') : words.replace(/[\\*`[\]{]/g, '\\$&');
-            put(path, splice(get(path), s, e, fromChars(typed, new Array(typed.length).fill('me'))), owner, from[0], from[1]);
+            const typed = who ? words : raw ? words.replace(/\{/g, '\\{') : words.replace(/[\\*`[\]{]/g, '\\$&');
+            put(path, splice(get(path), s, e, fromChars(typed, who ?? new Array(typed.length).fill('me'))), owner, from[0], from[1]);
             putBack({ path, where: 'page', owner, sel: [s + typed.length, s + typed.length] });
         }
         function liven() {
@@ -2874,7 +3104,11 @@ const Slop = (() => {
                     n++;
                     if (k === n && !hid && x.nextSibling?.nodeType !== 3) at = [x.parentNode, [...x.parentNode.childNodes].indexOf(x) + 1];
                 } else if (x.nodeType === 1 && x.hasAttribute('data-slop-cell') && k === n && !domWords(x)) at = [x, 0];
-                else x.childNodes.forEach(walk);
+                else {
+                    x.childNodes.forEach(walk);
+                    // an empty line of a cell drawn a line at a time: before its placeholder
+                    if (!at && k === n && x.nodeType === 1 && x.hasAttribute('data-slop-line') && x.lastChild?.nodeName === 'BR') at = [x, x.childNodes.length - 1];
+                }
             };
             root.childNodes.forEach(walk);
             // past the end: at the end of the words
@@ -2977,10 +3211,19 @@ const Slop = (() => {
         function format(x, how) {
             if (isMd(hostOf(x)) && across(hostOf(x))) { status('Select words in one paragraph'); return; }
             const sp = spot(x);
-            const [a, b] = sp ? readSel(x, sp.part) : [0, 0];
-            if (!sp || a === b) { status('Select some words first'); return; }
+            if (!sp) return;
+            let [a, b] = readSel(x, sp.part);
+            const k = a === b ? a : null;
+            // just a caret: the bold (or italic, code, link) it's in comes off, and it stays where it is. Elsewhere, nothing
+            if (k !== null) {
+                const [key] = Object.keys(how);
+                const r = styledAround(sp.part, k, key);
+                if (!r) return;
+                [a, b] = r;
+                how = { [key]: key === 'link' ? null : true };
+            }
             const part = restyle(sp.part, a, b, how);
-            const [s, e] = written(part, a, b);
+            const [s, e] = k === null ? written(part, a, b) : [written(part, k, k + 1)[0], written(part, k, k + 1)[0]];
             commit(sp, splice(sp.value, sp.s, sp.e, part), sp.j, s, false, e);
         }
         function linkAt(x) {
@@ -2988,7 +3231,9 @@ const Slop = (() => {
             const sp = spot(x);
             const [a, b] = sp ? readSel(x, sp.part) : [0, 0];
             const [ca, cb] = selIn(x) ?? [0, 0]; // the selection in the element, to put back after the form
-            if (!sp || a === b) { status('Select some words first'); return; }
+            if (!sp) return;
+            // just a caret: in a link, it comes off; elsewhere, nothing
+            if (a === b) { if (styledAround(sp.part, a, 'link')) format(x, { link: null }); return; }
             // already a link: ⌘K takes it off
             const { at } = readOf(sp.part, false);
             const linked = runs(sp.part).filter((r) => r.link && !r.v).flatMap((r) => r.at);
@@ -3020,7 +3265,7 @@ const Slop = (() => {
             if (blk?.tag !== 'TABLE' && !list) return null;
             const p = sp.s + (k ? readSpan(sp.part, 0, k)[1] : 0);
             const text = plain(sp.value);
-            const rows = list ? itemsOf(text, blk.at, blk.e).map((item) => ({ from: item.from, to: item.e, cells: [[item.s, item.e]], n: item.n })) : cellsOf(text, blk.at, blk.e);
+            const rows = list ? itemsOf(text, blk.at, blk.e).map((item) => ({ from: item.from, to: item.e, cells: [[item.s, item.e]], n: item.n, ind: item.ind, depth: item.depth })) : cellsOf(text, blk.at, blk.e);
             for (let r = 0; r < rows.length; r++) {
                 const c = rows[r].cells.findIndex(([s, e]) => s <= p && p <= e);
                 if (c >= 0) return { rows, r, c, s: rows[r].cells[c][0], e: rows[r].cells[c][1], end: blk.e, list, p };
@@ -3064,9 +3309,13 @@ const Slop = (() => {
         }
         // several cells picked in the text being typed into, or null
         const pickedIn = (owner) => { const pk = pickIn(owner); return pk && !pk.one ? pk : null; };
+        let pickKey = '';
         function paintPick() {
             const a = document.activeElement;
             picked = a?.isContentEditable && !asWritten() ? pickIn(a) : null;
+            // the row's switch and pie cover the cells picked
+            const key = picked && !picked.one ? [picked.r1, picked.c1, picked.r2, picked.c2].join() : '';
+            if (key !== pickKey) { pickKey = key; if (floatCtl) paintControl({ el: floatCtl, paths: floatCtl.paths }, categories()); }
             document.querySelectorAll('[data-slop-picked]').forEach((y) => y.removeAttribute('data-slop-picked'));
             document.querySelectorAll('[data-slop-picking]').forEach((y) => { if (y !== picked?.x) y.removeAttribute('data-slop-picking'); });
             if (!picked) return;
@@ -3107,6 +3356,29 @@ const Slop = (() => {
             commit(sp, splice(sp.value, at, at, fromChars(line, new Array(line.length).fill('me'))), sp.j, 0);
             toCell(sp, [at + 3, at + 3]);
         }
+        // a list's item moved a level in (by 1) or out (-1): two spaces of indent a level, before its mark. The caret
+        // (`p`, in the plain text) stays in its words. `from`: where its line starts, `ind`: the spaces there now
+        function shiftItem(sp, { from, ind, depth }, by, p) {
+            const pad = ' '.repeat(2 * (depth + by));
+            const at = p >= from + ind ? p + pad.length - ind : from + pad.length;
+            commit(sp, splice(sp.value, from, from + ind, mine(pad)), sp.j, 0);
+            toCell(sp, [at, at]);
+        }
+        // the list item the plain text's point p is in, in a list block or a cell's lines: {from, ind, depth, s, inward
+        // (it can go a level in: it's under an item no less deep)}, or null
+        function itemAt(sp, cell, p) {
+            if (!cell?.rows[cell.r]) return null;
+            if (cell.list) {
+                const row = cell.rows[cell.r];
+                const up = cell.rows[cell.r - 1];
+                return { from: row.from, ind: row.ind, depth: row.depth, s: cell.s, inward: Boolean(up) && row.depth <= up.depth };
+            }
+            const lines = linesIn(sp.value, cell.s, cell.e);
+            const k = lines.findIndex((l) => l.from <= p && p <= l.to);
+            const l = lines[k];
+            if (!l?.kind) return null;
+            return { from: l.from, ind: l.ind, depth: l.depth, s: l.s, inward: k > 0 && Boolean(lines[k - 1].kind) && l.depth <= lines[k - 1].depth };
+        }
         // Enter in a list item: a new item after it, with the words after the caret. In an empty item, the list ends
         // there: the item becomes an empty paragraph, after the items before it and before the ones after it
         function splitItem(sp, cell) {
@@ -3116,6 +3388,7 @@ const Slop = (() => {
             const me = (str) => fromChars(str, new Array(str.length).fill('me'));
             let at;
             let next;
+            if (row.cells[0][0] === row.to && row.depth) { shiftItem(sp, row, -1, row.to); return; }
             if (row.cells[0][0] === row.to) {
                 const from = r ? row.from - 1 : row.from;
                 const to = r < rows.length - 1 ? rows[r + 1].from : row.to;
@@ -3172,6 +3445,7 @@ const Slop = (() => {
                     button('+ Column', 'A column after the one the caret is in', () => tableDo('column'));
                     button('− Row', 'Take out the row the caret is in', () => tableDo('-row'));
                     button('− Column', 'Take out the column the caret is in', () => tableDo('-column'));
+                    button('• List', 'Make the lines of the cell the caret is in a bulleted list, or plain lines again', () => tableDo('list'));
                 } else {
                     const pick = el('select', 'sp-turn', TURNS.map(([k, label]) => `<option value="${k}">${label}</option>`).join(''));
                     pick.setAttribute('aria-label', 'Turn this block into');
@@ -3195,8 +3469,12 @@ const Slop = (() => {
             const text = plain(value);
             const b = blocksOf(value, true)[j];
             if (!b || b.tag === 'TABLE') return;
-            const lines = b.tag === 'UL' || b.tag === 'OL' ? itemsOf(text, b.at, b.e).map((it) => [it.from, it.s]) : [[b.at, b.s]];
-            const markOf = (k) => (kind === 'UL' ? '- ' : kind === 'OL' ? `${k + 1}. ` : k || kind === 'P' ? '' : kind === 'BLOCKQUOTE' ? '> ' : `${'#'.repeat(+kind[1])} `);
+            // a list's items keep their indent (their level); numbered, each level counts from 1
+            const items = b.tag === 'UL' || b.tag === 'OL' ? itemsOf(text, b.at, b.e) : null;
+            const lines = items ? items.map((it) => [it.from + it.ind, it.s]) : [[b.at, b.s]];
+            const counts = [];
+            const nth = (k) => { const d = items?.[k].depth ?? 0; counts.length = d + 1; counts[d] = (counts[d] ?? 0) + 1; return counts[d]; };
+            const markOf = (k) => (kind === 'UL' ? '- ' : kind === 'OL' ? `${nth(k)}. ` : k || kind === 'P' ? '' : kind === 'BLOCKQUOTE' ? '> ' : `${'#'.repeat(+kind[1])} `);
             let next = value;
             let at = here.s;
             lines.map((line, k) => [line, markOf(k)]).reverse().forEach(([[from, s2], mark]) => {
@@ -3226,6 +3504,22 @@ const Slop = (() => {
             if (!cell?.rows[cell.r] || cell.list) { status('Put the caret in a cell first'); return; }
             const { rows, r, c } = cell;
             if (what === 'row') { addRow(sp, cell); return; }
+            if (what === 'list') {
+                // every line of the cell a bulleted item; if they all are already, plain lines again
+                const lines = linesIn(sp.value, cell.s, cell.e);
+                const off = lines.every((l) => l.kind === 'UL');
+                let next = sp.value;
+                let at = cell.p;
+                // a numbered item keeps its level; plain lines again lose theirs
+                lines.slice().reverse().forEach((l) => {
+                    const mark = off ? '' : '- ';
+                    const from = off ? l.from : l.from + l.ind;
+                    next = splice(next, from, l.s, mine(mark));
+                    if (at >= l.s) at += mark.length - (l.s - from); else if (at > from) at = from + mark.length;
+                });
+                done(off ? 'Made the cell plain lines' : 'Made the cell a list', next, at);
+                return;
+            }
             // with cells picked, every row or column they're in
             const pk = pickedIn(sp.owner);
             if (what === '-row' && pk) { takeRows(pk); return; }
@@ -3342,6 +3636,34 @@ const Slop = (() => {
                 }
                 if (!cell.rows[cell.r] || other.r !== cell.r || other.c !== cell.c) { e.preventDefault(); status(cell.list ? 'Select words in one item' : 'Select words in one cell'); return; }
                 const p = sp.s + (ra ? readSpan(sp.part, 0, ra)[1] : 0);
+                // a list in a cell: its line the caret is in, as in a list block. Enter makes an item after it (in an
+                // empty one, it moves a nested item out a level, or ends the list), Backspace at its start does the same
+                // or takes its mark off, Delete at its end brings the next line's words up
+                const lines = cell.list ? [] : linesIn(sp.value, cell.s, cell.e);
+                const line = ra === rb && lines.find((l) => l.from <= p && p <= l.to);
+                if (line?.mark && t === 'insertParagraph') {
+                    e.preventDefault();
+                    const mark = plain(sp.value).slice(line.from, line.s).replace(/\d+/, (n) => String(+n + 1));
+                    if (line.s === line.to && line.depth) { shiftItem(sp, line, -1, p); return; }
+                    if (line.s === line.to) { commit(sp, splice(sp.value, line.from, line.s, ''), sp.j, 0); toCell(sp, [line.from, line.from]); return; }
+                    commit(sp, splice(sp.value, p, p, mine(`<br>${mark}`)), sp.j, 0);
+                    toCell(sp, [p + 4 + mark.length, p + 4 + mark.length]);
+                    return;
+                }
+                if (line?.mark && /^delete.*Backward$/.test(t) && p === line.s) {
+                    e.preventDefault();
+                    if (line.depth) { shiftItem(sp, line, -1, p); return; }
+                    commit(sp, splice(sp.value, line.from, line.s, ''), sp.j, 0);
+                    toCell(sp, [line.from, line.from]);
+                    return;
+                }
+                const after = line && lines[lines.indexOf(line) + 1];
+                if (after?.mark && /^delete.*Forward$/.test(t) && p === line.to) {
+                    e.preventDefault();
+                    commit(sp, splice(sp.value, line.to, after.s, ''), sp.j, 0);
+                    toCell(sp, [p, p]);
+                    return;
+                }
                 if (t === 'insertParagraph' || t === 'insertLineBreak') {
                     e.preventDefault();
                     // Enter at the end of a row's last cell makes a row (its words selected too, as Tab leaves them); anywhere
@@ -3353,9 +3675,10 @@ const Slop = (() => {
                 }
                 const row = cell.rows[cell.r];
                 if (cell.list && ra === rb && /^delete.*Backward$/.test(t) && p === cell.s) {
-                    // at an item's start, Backspace takes its mark off: the first item's line is a paragraph's, another
-                    // item's a line of the one before
+                    // at an item's start, Backspace moves a nested item a level out; otherwise it takes its mark off:
+                    // the first item's line is a paragraph's, another item's a line of the one before
                     e.preventDefault();
+                    if (row.depth) { shiftItem(sp, row, -1, p); return; }
                     commit(sp, splice(sp.value, row.from, cell.s, ''), sp.j, 0);
                     toCell(sp, [row.from, row.from]);
                     return;
@@ -3425,13 +3748,35 @@ const Slop = (() => {
             const pk = pickedIn(hostOf(x));
             if (pk) { clearPick(pk, words); return; }
             const m = isMd(hostOf(x)) && across(hostOf(x));
-            if (m) { replaceAcross(hostOf(x), m, words, !pasted); return; }
+            if (m) { replaceAcross(hostOf(x), m, words, !pasted, pasted?.authors); return; }
             const [a, b] = selIn(x) ?? [0, 0];
             const cell = cellAt(sp, a)?.list === false ? cellAt(sp, a) : null;
             if (cell && (!cell.rows[cell.r] || cellAt(sp, b).c !== cell.c || cellAt(sp, b).r !== cell.r)) { status('Select words in one cell'); return; }
-            if (cell) words = words.replace(/\n/g, pasted ? ' ' : '<br>');
-            if (cell && !pasted) words = words.replace(/(?<!\\)\|/g, '\\|');
-            if (isMd(sp.owner) && !pasted) {
+            if (pasted) {
+                // copied from a text: its markup comes too, and each letter keeps its author. In a cell, its line breaks
+                // are <br> and its pipes escaped
+                let who = pasted.authors;
+                if (cell) {
+                    const w = [];
+                    who = [];
+                    [...words].forEach((c, i) => {
+                        const to = c === '\n' ? '<br>' : c === '|' && words[i - 1] !== '\\' ? '\\|' : c;
+                        w.push(to);
+                        who.push(...new Array(to.length).fill(pasted.authors[i]));
+                    });
+                    words = w.join('');
+                }
+                let part = editRead(sp.part, a, b, words, '\u0000', true);
+                part = overlay(part, authorsByChar(part).indexOf('\u0000'), who);
+                const tail = plain(sp.value).length - sp.s - readSpan(sp.part, a, b)[1];
+                const next = splice(sp.value, sp.s, sp.e, part);
+                commit(sp, next, sp.j, a);
+                const end = plain(next).length - tail;
+                putBack({ path: sp.path, where: 'page', owner: sp.owner, sel: [end, end] });
+                return;
+            }
+            if (cell) words = words.replace(/\n/g, '<br>').replace(/(?<!\\)\|/g, '\\|');
+            if (isMd(sp.owner)) {
                 // markdown: its marks are markup
                 words = words.replace(/\{/g, '\\{');
                 const tail = plain(sp.value).length - sp.s - readSpan(sp.part, a, b)[1];
@@ -3441,14 +3786,7 @@ const Slop = (() => {
                 putBack({ path: sp.path, where: 'page', owner: sp.owner, sel: [end, end] });
                 return;
             }
-            let part = editRead(sp.part, a, b, words, pasted ? '\u0000' : 'me');
-            if (pasted) {
-                // copied from a text: each letter keeps its author (and an escape takes its letter's)
-                const who = [];
-                for (let i = 0; i < words.length; i++) { if (/[\\*`[\]{]/.test(words[i]) && !asWritten()) who.push(pasted.authors[i]); who.push(pasted.authors[i]); }
-                part = overlay(part, authorsByChar(part).indexOf('\u0000'), who);
-            }
-            commit(sp, splice(sp.value, sp.s, sp.e, part), sp.j, a + words.length);
+            commit(sp, splice(sp.value, sp.s, sp.e, editRead(sp.part, a, b, words, 'me')), sp.j, a + words.length);
         }, true);
         document.addEventListener('drop', (e) => { if (liveOf(e.target)) e.preventDefault(); }, true);
         ['copy', 'cut'].forEach((type) => document.addEventListener(type, (e) => {
@@ -3463,12 +3801,28 @@ const Slop = (() => {
                 if (type === 'cut') clearPick(pk);
                 return;
             }
-            const sp = x && asWritten() && spot(x);
+            // the words as written (their markup too) with their authors, for a paste into a text here or in another
+            // page's editor; as they read for anywhere else (in the Markdown view, as written)
+            const sp = x && spot(x);
             const [s, t] = sp ? selOf(x) : [0, 0];
             if (s === t || !e.clipboardData) return;
             clip = { words: plain(sp.value).slice(s, t), authors: authorsByChar(sp.value).slice(s, t) };
+            // in one paragraph or block, its bold, italics, code and links come too, even where the selection cuts them
+            if (!asWritten() && !(isMd(hostOf(x)) && across(hostOf(x)))) {
+                const [a, b] = readSel(x, sp.part);
+                const ex = excerpt(sp.part, a, b);
+                clip = { words: plain(ex), authors: authorsByChar(ex) };
+            }
             e.preventDefault();
-            e.clipboardData.setData('text/plain', clip.words);
+            if (asWritten()) e.clipboardData.setData('text/plain', clip.words);
+            else {
+                clip.shown = getSelection().toString().replace(/\u00a0/g, ' ');
+                const box = document.createElement('div');
+                box.append(getSelection().getRangeAt(0).cloneContents());
+                box.querySelectorAll('[data-slop-hide], [data-slop-end], [hidden]').forEach((y) => y.remove());
+                e.clipboardData.setData('text/plain', clip.shown);
+                e.clipboardData.setData('text/html', box.innerHTML);
+            }
             e.clipboardData.setData(CLIP, JSON.stringify(clip));
             if (type === 'cut') document.execCommand('delete');
         }, true));
@@ -3485,6 +3839,11 @@ const Slop = (() => {
             if (e.key === 'Tab' && !e.metaKey && !e.ctrlKey && !e.altKey) {
                 const sp = spot(x);
                 const cell = sp && cellAt(sp, selIn(x)?.[0] ?? 0);
+                // in a list's item (in a cell too), Tab moves it a level in and ⇧Tab out, where it can go; in a table
+                // where it can't, Tab moves to the next cell
+                const it = itemAt(sp, cell, cell?.p);
+                if (it && (e.shiftKey ? it.depth : it.inward)) { e.preventDefault(); e.stopPropagation(); shiftItem(sp, it, e.shiftKey ? -1 : 1, cell.p); return; }
+                if (cell?.list && cell.rows[cell.r]) { e.preventDefault(); e.stopPropagation(); return; }
                 if (cell?.rows[cell.r] && !cell.list) { e.preventDefault(); e.stopPropagation(); nextCell(sp, cell, e.shiftKey); return; }
             }
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') return; // the editor's own Save
@@ -3543,10 +3902,12 @@ const Slop = (() => {
             const under = () => paths().length - 1;
             const sec = () => mdSection(liveEl);
             const cell = () => cellNow(owner);
-            floatCtl = isMd(owner) ? control(paths, () => (cell() ? 'the cell' : sec()?.title ? `"${sec().title}"` : `"${where(path)}"`), {
-                id: () => (cell() ? `md:${path}:cell:${here.cell.j}:${here.cell.r}:${here.cell.c}` : `md:${path}:${sec()?.from}`),
-                scope: () => (cell() ? 'This cell' : sec()?.title ? 'This section' : sec()?.to < blocksOf(get(path), true).length ? 'Up to the first heading' : 'The whole text'),
-                range: () => cell() ?? sec()?.range ?? [0, plain(get(path)).length],
+            const cells = () => pickedIn(owner); // several picked: the switch covers them all
+            floatCtl = isMd(owner) ? control(paths, () => (cells() ? count(cells().cells.length, 'cell') : cell() ? 'the cell' : sec()?.title ? `"${sec().title}"` : `"${where(path)}"`), {
+                id: () => { const pk = cells(); return pk ? `md:${path}:cells:${pk.sp.j}:${pk.r1}:${pk.c1}:${pk.r2}:${pk.c2}` : cell() ? `md:${path}:cell:${here.cell.j}:${here.cell.r}:${here.cell.c}` : `md:${path}:${sec()?.from}`; },
+                scope: () => (cells() ? 'These cells' : cell() ? 'This cell' : sec()?.title ? 'This section' : sec()?.to < blocksOf(get(path), true).length ? 'Up to the first heading' : 'The whole text'),
+                range: () => cells()?.cells ?? cell() ?? sec()?.range ?? [0, plain(get(path)).length],
+                at: () => (document.activeElement === owner && liveEl ? { path, where: 'page', owner, sel: selOf(liveEl).slice(0, 2) } : null),
             }) : control(paths, () => `"${where(path)}"${under() ? ` and ${count(under(), 'text')} under it` : ''}`, {
                 id: `${rankOf(owner) ? 'section' : 'text'}:${path}`,
                 scope: rankOf(owner) ? () => `This heading and ${count(under(), 'text')} under it` : null,
@@ -3679,7 +4040,7 @@ const Slop = (() => {
             const body = JSON.stringify(text);
             if (mode === 'local') {
                 // with the page as it was published, so the copy can be carried over to the author's next version
-                const kept = store.set(LOCAL, JSON.stringify({ base: JSON.parse(original).version, baseText: JSON.parse(original), text: JSON.parse(body) }));
+                const kept = copies().set(LOCAL, JSON.stringify({ base: JSON.parse(original).version, baseText: JSON.parse(original), text: JSON.parse(body) }));
                 if (!kept) { status("Couldn't save in this browser", 'error'); return; }
                 saved = JSON.parse(body);
                 keepDraft();
@@ -3722,9 +4083,21 @@ const Slop = (() => {
             const sp = x && spot(x);
             const at = sp ? { path: sp.path, owner: sp.owner, sel: selOf(x) } : a?.tagName === 'TEXTAREA' && body.contains(a) ? { path: a.closest('.sp-field')?.dataset.path, sel: [a.selectionStart, a.selectionEnd] } : null;
             const before = JSON.parse(JSON.stringify(text));
-            const clashes = [];
+            const base = saved;
+            const clashes = []; // [{value, at: [[s, e)]}]
             noted = false;
-            const did = track(() => { text = rebase(saved, text, theirs, (b, m, t) => mergeLines(b, m, t, clashes)); }, { what: 'Changes from the file' });
+            const did = track(() => {
+                text = rebase(base, text, theirs, (b, m, t) => {
+                    const at = [];
+                    const v = mergeLines(b, m, t, at);
+                    if (at.length) clashes.push({ value: v, at });
+                    return v;
+                });
+            }, { what: 'Changes from the file' });
+            const places = clashes.flatMap(({ value, at }) => {
+                const path = entries().find(([, v]) => v === value)?.[0];
+                return path ? at.map(([s, e]) => ({ path, s, e })) : [];
+            });
             text.version = theirs.version;
             saved = JSON.parse(JSON.stringify(theirs));
             stale = false;
@@ -3751,9 +4124,49 @@ const Slop = (() => {
                 }
             }
             const n = [...new Set([...entries(before), ...entries()].map(([p]) => p))].filter((p) => JSON.stringify(valueAt(before, p)) !== JSON.stringify(valueAt(text, p))).length;
-            if (!did) return;
+            if (!did && !places.length) return;
             noted = true;
-            status(`The file changed${n ? `: ${count(n, 'text')} updated` : ''}${clashes.length ? '. Where you both changed the same lines, both are kept' : ''}`, '', { label: 'Undo', run: () => step(true) });
+            if (places.length) {
+                // what the text would be with the file's words kept where both changed them, for "Use the file's"
+                const merged = JSON.parse(JSON.stringify(text));
+                const alt = rebase(base, before, theirs, (b, m, t) => mergeLines(b, m, t, [], 'theirs'));
+                clash = { places, n: 0, merged, alt };
+                clashStatus();
+                return;
+            }
+            status(`The file changed${n ? `: ${count(n, 'text')} updated` : ''}`, '', { label: 'Undo', run: () => step(true) });
+        }
+        // the file and the editor changed the same words: yours are kept, and the status line says where, until a save
+        function clashStatus() {
+            const { places } = clash;
+            status(`The file changed words you changed too, in ${count(places.length, 'place')}: yours are kept`, 'warn', [
+                { label: 'Show', run: showClash },
+                { label: "Use the file's", run: useTheirs },
+            ]);
+        }
+        // the next place, selected on the page (or in its box)
+        function showClash() {
+            if (!clash) return;
+            const { path, s, e } = clash.places[clash.n % clash.places.length];
+            clash.n++;
+            const n = plain(get(path) ?? '').length;
+            const sel = [Math.min(s, n), Math.min(e, n)];
+            const owner = elementsOf(path).find((x) => x.dataset.slop === path && x.isContentEditable);
+            if (owner) putBack({ path, where: 'page', owner, sel });
+            else {
+                show('all', path);
+                boxOf(path)?.input.setSelectionRange(...sel);
+            }
+        }
+        // the file's words where both changed them, and whatever was typed since kept, unless it was typed there: one step of ⌘Z
+        function useTheirs() {
+            if (!clash) return;
+            const { merged, alt } = clash;
+            clash = null;
+            withUndo("The file's words, where you both changed them", () => { text = { ...rebase(merged, text, alt, (b, m, t) => mergeLines(b, m, t, [], 'theirs')), version: text.version }; });
+            fill();
+            liven();
+            render();
         }
         if (mode === 'file' && typeof EventSource === 'function') {
             const events = new EventSource('/__slop/events');
@@ -3769,10 +4182,12 @@ const Slop = (() => {
             numbers();
             changed();
             keepDraft();
-            if (!stale && !noted) status(unsaved() ? 'Not saved yet' : 'No changes since the last save', unsaved() ? 'dirty' : '');
+            if (stale || noted) return;
+            if (clash) clashStatus(); // until a save
+            else status(unsaved() ? 'Not saved yet' : 'No changes since the last save', unsaved() ? 'dirty' : '');
         }
         function reset() {
-            store.drop(LOCAL);
+            copies().drop(LOCAL);
             session.drop(DRAFT);
             text = JSON.parse(original);
             saved = JSON.parse(original);
@@ -3812,7 +4227,7 @@ const Slop = (() => {
             const target = e.target.closest('[data-slop], [data-slop-ref], [data-slop-more], [data-slop-attr]');
             if (!target) return;
             // typed into where it is: the panel only shows its box
-            if (liveOf(e.target)) { if (!inPlace) seek(pathOf(target)); return; }
+            if (liveOf(e.target)) { if (!inPlace) seek(pathOf(target), selOf(liveOf(e.target))[0]); return; }
             e.preventDefault();
             e.stopPropagation();
             const path = pathOf(target);
@@ -3947,7 +4362,8 @@ const Slop = (() => {
     // set things up once the page has filled in Slop.vars. Options: code (the class `code` renders with),
     // edit: 'local' (an editor anyone can use, saving in their browser; under `slop-editor edit` it saves into the file),
     // key (the name the browser editor saves under, for a host that gives each version of the page an address of its
-    // own; the page's path otherwise)
+    // own; the page's path otherwise), store ({get, set, drop} by that name: where the browser editor keeps its copy,
+    // for a host that keeps it across versions and devices; this browser's localStorage otherwise)
     function start(options = {}) {
         Object.assign(config, options);
         fill();
@@ -3964,11 +4380,11 @@ const Slop = (() => {
             if (options.edit !== 'local') return;
             const key = `slop-text:${pageKey()}`;
             try {
-                const saved = JSON.parse(store.get(key));
+                const saved = JSON.parse(copies().get(key));
                 if (saved?.base === text.version) { text = saved.text; applyColors(); changed(); }
                 else if (saved?.baseText && saved.text) {
                     text = rebase(saved.baseText, saved.text, text);
-                    store.set(key, JSON.stringify({ base: text.version, baseText: JSON.parse(original), text }));
+                    copies().set(key, JSON.stringify({ base: text.version, baseText: JSON.parse(original), text }));
                     applyColors();
                     changed();
                 }
