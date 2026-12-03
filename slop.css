@@ -305,6 +305,9 @@ html:not(.slop-editing) .slop-empty { display: none !important; }
 [data-slop-md] th, [data-slop-md] td { padding: 6px 10px; border: 1px solid color-mix(in srgb, currentColor 18%, transparent); text-align: left; vertical-align: top; }
 [data-slop-md] th { background: color-mix(in srgb, currentColor 5%, transparent); font-weight: 600; }
 [data-slop-cell] { display: inline; }
+/* cells picked by a selection from one cell into another (or over all of one's words): shaded, not the words */
+[data-slop-md] :is(td, th)[data-slop-picked] { background: color-mix(in srgb, var(--_accent) 18%, transparent); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--_accent) 45%, transparent); }
+[data-slop-md] table[data-slop-picking] ::selection { background: transparent; }
 [data-slop-md] img { max-width: 100%; height: auto; vertical-align: top; border-radius: 4px; }
 /* where a new paragraph would go, and what Remove would take */
 .slop-insert-after { position: relative; }
