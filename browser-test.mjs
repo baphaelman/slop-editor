@@ -1012,7 +1012,11 @@ try {
         await p.waitForFunction(() => document.querySelector('#doc > p:last-child')?.textContent === 'A quote.');
         // and once the box is left, none shows
         await p.$eval('#doc', (x) => x.blur());
-        await p.waitForFunction(() => document.querySelector('#doc > h1')?.textContent === 'Title');
+        // (it timed out about 1 run in 7 without saying why: if it does again, what the page was like)
+        await p.waitForFunction(() => document.querySelector('#doc > h1')?.textContent === 'Title', null, { timeout: 5000 }).catch(async (err) => {
+            const state = await p.evaluate(() => ({ active: document.activeElement?.id || document.activeElement?.tagName, h1: document.querySelector('#doc > h1')?.textContent, row: document.querySelector('.slop-float')?.hidden ? 'hidden' : 'shown' }));
+            throw new Error(`${err.message}\n${JSON.stringify(state)}`);
+        });
         assert.deepEqual(await blocks(), ['H1:Title', 'H2:First words.', 'P:A quote.']);
     });
     await check('in a block, Enter breaks the line and Enter twice starts a block', async () => {
@@ -1568,6 +1572,174 @@ try {
         assert.ok((await src()).endsWith('|---|---|\n| 1 | 2 |'));
         await p.keyboard.press('Meta+z');
         assert.ok((await src()).endsWith('| 1 | 2 |\n| 3 |  |'));
+    });
+    await p.close();
+
+    // ---------- block shortcuts, numbered lists, ⇧Enter in items, a column's alignment, a row's handle, an image ----------
+    const tools = '# T\n\n1. one\n2. two\n  1. two-a\n3. three\n\n| A | B |\n|---|---|\n| - x<br>  - y | 1 |\n| 2 | 3 |\n| 4 | 5 |\n\n![A cat](cat.svg)';
+    await writeFile(md, listsPage({ version: 1, doc: { body: tools } }).replace(/<div id="auto">[\s\S]*?(?=<script)/, '<article id="doc" data-slop="doc.body" data-slop-md></article>\n'));
+    // the images it shows and changes to
+    await Promise.all(['cat.svg', 'dog.svg'].map((f) => writeFile(path.join(path.dirname(md), f), '<svg xmlns="http://www.w3.org/2000/svg" width="60" height="40"><rect width="60" height="40" fill="#bbb"/></svg>')));
+    p = await open(`file://${md}`);
+    await check('block shortcuts: ⌘⌥1 to 6 a heading, ⌘⌥0 a paragraph, ⌘⇧8 a list (again: a paragraph); in a cell, ⌘⇧8 and ⌘⇧7 its lines', async () => {
+        await caretIn('#doc > h1', true);
+        await p.keyboard.press('Meta+Alt+2');
+        assert.ok((await src()).startsWith('## T\n\n1. one'), await src());
+        await p.keyboard.press('Meta+Alt+0');
+        assert.ok((await src()).startsWith('T\n\n1. one'), await src());
+        await p.keyboard.press('Meta+Shift+8');
+        assert.ok((await src()).startsWith('- T\n\n1. one'), await src());
+        await p.keyboard.press('Meta+Shift+8');
+        assert.ok((await src()).startsWith('T\n\n1. one'), await src());
+        await p.keyboard.press('Meta+Alt+1');
+        await p.keyboard.type('!');
+        assert.ok((await src()).startsWith('# T!\n\n1. one'), 'the caret stays in the words');
+        await p.keyboard.press('Backspace');
+        await caretIn('#doc tr:nth-child(3) td:last-child [data-slop-cell]', true);
+        await p.keyboard.press('Meta+Shift+8');
+        assert.ok((await src()).includes('| 2 | - 3 |'), await src());
+        await p.keyboard.press('Meta+Shift+7');
+        assert.ok((await src()).includes('| 2 | 1. 3 |'), await src());
+        await p.keyboard.press('Meta+Shift+7');
+        assert.ok((await src()).includes('| 2 | 3 |'), await src());
+        assert.equal(await src(), tools);
+    });
+    await check('a numbered list is numbered again in the text after Enter; Tab and ⇧Tab move an item with the items under it', async () => {
+        await caretIn('#doc ol > li:first-child [data-slop-cell]', true);
+        await p.keyboard.press('Enter');
+        await p.keyboard.type('new');
+        assert.ok((await src()).includes('1. one\n2. new\n3. two\n  1. two-a\n4. three\n'), await src());
+        await caretIn('#doc ol > li:nth-child(3) [data-slop-cell]', true);
+        await p.keyboard.press('Tab');
+        assert.ok((await src()).includes('1. one\n2. new\n  1. two\n    1. two-a\n3. three\n'), await src());
+        await p.keyboard.type('!');
+        assert.ok((await src()).includes('  1. two!\n'), 'the caret stays in the words');
+        await p.keyboard.press('Shift+Tab');
+        assert.ok((await src()).includes('2. new\n3. two!\n  1. two-a\n4. three\n'), await src());
+        await p.keyboard.press('Meta+z');
+        await p.keyboard.press('Meta+z');
+        await p.keyboard.press('Meta+z');
+        assert.ok((await src()).includes('2. new\n3. two\n  1. two-a\n4. three\n'), await src());
+    });
+    await check('⇧Enter in a list\'s item is a line in it; in a cell\'s item, a line of the item, and Enter there the next item', async () => {
+        await caretIn('#doc ol > li:first-child [data-slop-cell]', true);
+        await p.keyboard.press('Shift+Enter');
+        await p.keyboard.type('more');
+        assert.ok((await src()).includes('1. one<br>more\n2. new\n'), await src());
+        assert.equal(await p.$$eval('#doc ol > li', (xs) => xs.length), 5, 'no item more');
+        const lines = () => p.$$eval('#doc tr:nth-child(2) td:first-child [data-slop-line]', (xs) => xs.map((x) => `${x.dataset.slopItem ?? (x.hasAttribute('data-slop-cont') ? '+' : '')}${x.style.getPropertyValue('--slop-depth') || 0} ${x.innerText.trim()}`));
+        await caretIn('#doc tr:nth-child(2) td:first-child [data-slop-line]:first-child > :last-child', true);
+        await p.keyboard.press('Shift+Enter');
+        await p.keyboard.type('also');
+        assert.ok((await src()).includes('| - x<br>  also<br>  - y | 1 |'), await src());
+        assert.deepEqual(await lines(), ['•0 x', '+0 also', '◦1 y']);
+        await p.keyboard.press('Enter');
+        await p.keyboard.type('z');
+        assert.ok((await src()).includes('| - x<br>  also<br>- z<br>  - y | 1 |'), await src());
+        // Backspace at a line of an item's start joins it to the line before
+        await caretIn('#doc tr:nth-child(2) td:first-child [data-slop-line]:nth-child(2) > :last-child');
+        await p.keyboard.press('Backspace');
+        assert.ok((await src()).includes('| - xalso<br>- z<br>  - y | 1 |'), await src());
+    });
+    await check('a column\'s alignment: picked in the row, written in the "|---|" row, and the cells drawn so', async () => {
+        await caretIn('#doc tr:nth-child(3) td:last-child [data-slop-cell]', true);
+        await p.waitForSelector('.slop-float .sp-align');
+        assert.equal(await p.$eval('.slop-float .sp-align', (x) => x.value), '');
+        await p.selectOption('.slop-float .sp-align', 'center');
+        assert.ok((await src()).includes('| A | B |\n|---|:---:|\n'), await src());
+        assert.deepEqual(await p.$$eval('#doc tr:nth-child(3) > *', (xs) => xs.map((x) => getComputedStyle(x).textAlign)), ['left', 'center']);
+        await p.keyboard.type('!');
+        assert.ok((await src()).includes('| 2 | 3! |'), 'the caret stays in the cell');
+        await p.selectOption('.slop-float .sp-align', 'right');
+        assert.ok((await src()).includes('|---|---:|'), await src());
+        assert.equal(await p.$eval('#doc th:last-child', (x) => getComputedStyle(x).textAlign), 'right');
+        await p.selectOption('.slop-float .sp-align', '');
+        assert.ok((await src()).includes('|---|---|\n'), await src());
+        await p.keyboard.press('Backspace');
+    });
+    await check('a row\'s handle: pointing at a row shows it, a click picks the row and Backspace takes it out; a drag picks several', async () => {
+        const picked = () => p.$$eval('#doc [data-slop-picked]', (xs) => xs.map((x) => x.innerText.trim()));
+        await p.hover('#doc tr:nth-child(3) td:first-child');
+        await p.waitForSelector('.slop-grip:not([hidden])');
+        const [g, row] = await p.evaluate(() => [document.querySelector('.slop-grip').getBoundingClientRect().toJSON(), document.querySelector('#doc tr:nth-child(3)').getBoundingClientRect().toJSON()]);
+        assert.ok(g.right <= row.left + 1 && g.top >= row.top - 1 && g.top < row.bottom, 'at the row\'s left');
+        await p.click('.slop-grip');
+        await p.waitForFunction(() => document.querySelectorAll('#doc [data-slop-picked]').length === 2);
+        assert.deepEqual(await picked(), ['2', '3']);
+        await p.keyboard.press('Backspace');
+        assert.ok(!(await src()).includes('| 2 | 3 |'), await src());
+        assert.ok((await src()).includes('| 1 |\n| 4 | 5 |'), await src());
+        await p.keyboard.press('Meta+z');
+        assert.ok((await src()).includes('| 1 |\n| 2 | 3 |\n| 4 | 5 |'), await src());
+        // a drag from one row's handle down to the next picks both
+        await p.hover('#doc tr:nth-child(3) td:first-child');
+        await p.waitForSelector('.slop-grip:not([hidden])');
+        const at = await p.$eval('.slop-grip', (x) => { const r = x.getBoundingClientRect(); return [r.x + r.width / 2, r.y + r.height / 2]; });
+        const down = await p.$eval('#doc tr:nth-child(4)', (x) => { const r = x.getBoundingClientRect(); return r.y + r.height / 2; });
+        await p.mouse.move(...at);
+        await p.mouse.down();
+        await p.mouse.move(at[0], down, { steps: 4 });
+        await p.mouse.up();
+        await p.waitForFunction(() => document.querySelectorAll('#doc [data-slop-picked]').length === 4);
+        assert.deepEqual(await picked(), ['2', '3', '4', '5']);
+        await p.keyboard.press('Backspace');
+        assert.ok((await src()).includes('| 1 |\n\n![A cat]'), await src());
+        await p.keyboard.press('Meta+z');
+    });
+    await check('an image: a click selects it, and the row\'s fields change its alt text and its address, typed as mine', async () => {
+        await p.click('#doc img');
+        await p.waitForSelector('.slop-float .sp-image');
+        assert.equal(await p.$eval('.sp-img-alt', (x) => x.value), 'A cat');
+        assert.equal(await p.$eval('.sp-img-src', (x) => x.value), 'cat.svg');
+        await p.fill('.sp-img-alt', 'A grey cat');
+        assert.ok((await src()).endsWith('![A grey cat](cat.svg)'), await src());
+        assert.ok(JSON.stringify(await get(p, 'doc.body')).includes('{"me":"grey "}'), 'what\'s typed is mine');
+        assert.equal(await p.$eval('#doc img', (x) => x.alt), 'A grey cat');
+        await p.fill('.sp-img-src', 'dog.svg');
+        assert.ok((await src()).endsWith('![A grey cat](dog.svg)'), await src());
+        assert.ok((await p.$eval('#doc img', (x) => x.getAttribute('src'))) === 'dog.svg');
+        // an address can't be left empty
+        await p.fill('.sp-img-src', '');
+        assert.ok((await src()).endsWith('![A grey cat](dog.svg)'), await src());
+        // Enter goes back to the image, selected
+        await p.focus('.sp-img-alt');
+        await p.keyboard.press('Enter');
+        assert.equal(await p.evaluate(() => document.activeElement.id), 'doc');
+        await p.waitForSelector('.slop-float .sp-image');
+        // a click in the words takes the fields away
+        await caretIn('#doc > h1', true);
+        await p.waitForFunction(() => !document.querySelector('.slop-float .sp-image'));
+    });
+    await check('the row sits right above an image clicked; the handle stays while the pointer goes from a row to it', async () => {
+        await p.click('#doc img');
+        await p.waitForSelector('.slop-float .sp-image');
+        await p.waitForTimeout(50);
+        const [row, img] = await p.evaluate(() => [document.querySelector('.slop-float').getBoundingClientRect().toJSON(), document.querySelector('#doc img').getBoundingClientRect().toJSON()]);
+        assert.ok(row.bottom <= img.top && img.top - row.bottom < 20, `${row.bottom} ${img.top}`);
+        assert.ok(Math.abs(row.left - img.left) < 2);
+        // from the middle of a row's first cell, left, a pixel at a time, onto the handle
+        await caretIn('#doc > h1', true);
+        const [x0, y, left] = await p.$eval('#doc tr:nth-child(3) td:first-child', (td) => { const r = td.getBoundingClientRect(); return [r.left + 20, r.top + r.height / 2, r.left]; });
+        await p.mouse.move(x0, y);
+        await p.waitForSelector('.slop-grip:not([hidden])');
+        const g = await p.$eval('.slop-grip', (x) => x.getBoundingClientRect().toJSON());
+        for (let x = x0; x > g.left + g.width / 2; x -= 2) {
+            await p.mouse.move(x, y);
+            assert.equal(await p.$eval('.slop-grip', (z) => z.hidden), false, `hidden at ${x} (the table starts at ${left})`);
+        }
+        assert.equal(await p.evaluate(([gx, gy]) => document.elementFromPoint(gx, gy)?.closest('.slop-grip') != null, [g.left + g.width / 2, y]), true);
+        await p.mouse.move(5, 5);
+    });
+    await check('⌘A in a markdown text, then its slop switch: the whole text approved, one step', async () => {
+        await caretIn('#doc > h1', true);
+        await p.keyboard.press('Meta+a');
+        await p.waitForFunction(() => /whole text/i.test(document.querySelector('.slop-float .sp-toggle')?.title ?? '') || document.querySelector('.slop-float .sp-toggle')?.getAttribute('aria-label')?.includes('doc'));
+        await p.click('.slop-float .sp-toggle');
+        const v = await get(p, 'doc.body');
+        assert.ok(Array.isArray(v) && v.every((x) => typeof x !== 'string'), JSON.stringify(v).slice(0, 200));
+        assert.ok(v.some((x) => 'ok' in x));
+        await p.keyboard.press('Meta+z');
+        assert.ok((await get(p, 'doc.body')).some((x) => typeof x === 'string'), 'undone');
     });
     await p.close();
 

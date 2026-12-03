@@ -11,6 +11,27 @@ import slopEditor from './vite.mjs';
 
 const Slop = new Function(`${await readFile(new URL('slop.js', import.meta.url), 'utf8')}\nreturn Slop;`)();
 
+test('numbered lists are numbered again as the page shows them; a table\'s "|---|" row says how its columns align', () => {
+    const v = ['1. a\n2. b\n  1. c\n  5. d\n', { bob: '7' }, '. e\n9) f'];
+    const items = Slop.itemsOf(Slop.plain(v), 0, Slop.plain(v).length);
+    assert.deepEqual(items.map((x) => x.mark), ['1.', '2.', '1.', '2.', '3.', '4.']);
+    const [next, moved] = Slop.renumber(v, items);
+    assert.equal(Slop.plain(next), '1. a\n2. b\n  1. c\n  2. d\n3. e\n4) f');
+    assert.deepEqual(next[1], { bob: '3' }, 'a number keeps the author of the one it replaces');
+    assert.equal(moved(Slop.plain(v).length), Slop.plain(next).length);
+    const t = '| A | B | C | D |\n|:---|:-:|--:|---|\n| 1 | 2 | 3 | 4 |';
+    assert.deepEqual(Slop.alignsOf(t, 0, t.length), ['left', 'center', 'right', '']);
+});
+
+test('a cell\'s lines: after an item, a line that starts with two spaces is a line of that item, at its level', () => {
+    const v = '| - a<br>  more<br>  - b<br>    of b<br>plain<br>  not one |';
+    const [cell] = Slop.cellsOf(v, 0, v.length)[0].cells;
+    const lines = Slop.linesIn(v, ...cell);
+    assert.deepEqual(lines.map((l) => [l.mark, l.cont, l.depth, v.slice(l.s, l.to)]),
+        [['•', false, 0, 'a'], ['', true, 0, 'more'], ['◦', false, 1, 'b'], ['', true, 1, 'of b'], ['', false, 0, 'plain'], ['', false, 0, '  not one']]);
+    assert.equal(Slop.makeup([['| - a<br>  ', { me: 'more' }, ' |\n|---|\n| x |']]).letters, 'amorex'.length);
+});
+
 test('markdown tables: a block of "|" lines, its cells\' words between the pipes, less a space of padding', () => {
     const v = 'Before\n\n| A | B |\n|---|:-:|\n| one | two \\| three |\n|  | x  |\n\nAfter';
     assert.deepEqual(Slop.blocksOf(v).map((b) => b.tag), ['P', 'TABLE', 'P']);
