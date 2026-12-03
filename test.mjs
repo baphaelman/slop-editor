@@ -11,6 +11,27 @@ import slopEditor from './vite.mjs';
 
 const Slop = new Function(`${await readFile(new URL('slop.js', import.meta.url), 'utf8')}\nreturn Slop;`)();
 
+test('numbered lists are numbered again as the page shows them; a table\'s "|---|" row says how its columns align', () => {
+    const v = ['1. a\n2. b\n  1. c\n  5. d\n', { bob: '7' }, '. e\n9) f'];
+    const items = Slop.itemsOf(Slop.plain(v), 0, Slop.plain(v).length);
+    assert.deepEqual(items.map((x) => x.mark), ['1.', '2.', '1.', '2.', '3.', '4.']);
+    const [next, moved] = Slop.renumber(v, items);
+    assert.equal(Slop.plain(next), '1. a\n2. b\n  1. c\n  2. d\n3. e\n4) f');
+    assert.deepEqual(next[1], { bob: '3' }, 'a number keeps the author of the one it replaces');
+    assert.equal(moved(Slop.plain(v).length), Slop.plain(next).length);
+    const t = '| A | B | C | D |\n|:---|:-:|--:|---|\n| 1 | 2 | 3 | 4 |';
+    assert.deepEqual(Slop.alignsOf(t, 0, t.length), ['left', 'center', 'right', '']);
+});
+
+test('a cell\'s lines: after an item, a line that starts with two spaces is a line of that item, at its level', () => {
+    const v = '| - a<br>  more<br>  - b<br>    of b<br>plain<br>  not one |';
+    const [cell] = Slop.cellsOf(v, 0, v.length)[0].cells;
+    const lines = Slop.linesIn(v, ...cell);
+    assert.deepEqual(lines.map((l) => [l.mark, l.cont, l.depth, v.slice(l.s, l.to)]),
+        [['•', false, 0, 'a'], ['', true, 0, 'more'], ['◦', false, 1, 'b'], ['', true, 1, 'of b'], ['', false, 0, 'plain'], ['', false, 0, '  not one']]);
+    assert.equal(Slop.makeup([['| - a<br>  ', { me: 'more' }, ' |\n|---|\n| x |']]).letters, 'amorex'.length);
+});
+
 test('markdown tables: a block of "|" lines, its cells\' words between the pipes, less a space of padding', () => {
     const v = 'Before\n\n| A | B |\n|---|:-:|\n| one | two \\| three |\n|  | x  |\n\nAfter';
     assert.deepEqual(Slop.blocksOf(v).map((b) => b.tag), ['P', 'TABLE', 'P']);
@@ -18,6 +39,49 @@ test('markdown tables: a block of "|" lines, its cells\' words between the pipes
     const rows = Slop.cellsOf(v, t.at, t.e);
     assert.deepEqual(rows.map((r) => r.cells.map(([s, e]) => v.slice(s, e))), [['A', 'B'], ['one', 'two \\| three'], ['', 'x ']]);
     assert.equal(Slop.blocksOf('| not a table |\nno delimiter')[0].tag, 'P');
+});
+
+test('nested lists: two spaces a level, an item at most one under the one before; bullets by level, numbers count on', () => {
+    const v = '- a\n  1. b\n  1. c\n      - d\n    * e\n- f\n  more of f';
+    assert.deepEqual(Slop.blocksOf(v).map((b) => b.tag), ['UL'], 'a nested numbered list stays in its list');
+    const items = Slop.itemsOf(v, 0, v.length);
+    assert.deepEqual(items.map((x) => [v.slice(x.s, x.e), x.depth, x.mark]), [['a', 0, '•'], ['b', 1, '1.'], ['c', 1, '2.'], ['d', 2, '▪'], ['e', 2, '▪'], ['f\n  more of f', 0, '•']]);
+    assert.equal(Slop.makeup([v]).letters, 'abcdefmoreoff'.length, 'indents and marks aren\'t letters');
+    assert.equal(Slop.render('  * e'), '<span class="slop-ai">  * e</span>', 'an indented "* " isn\'t italics');
+    const c = '| A |\n|---|\n| - a<br>  - b<br>    1. c<br>x<br>  - y |';
+    const t = Slop.blocksOf(c)[0];
+    const [s, e] = Slop.cellsOf(c, t.at, t.e)[1].cells[0];
+    assert.deepEqual(Slop.linesIn(c, s, e).map((l) => [c.slice(l.s, l.to), l.depth, l.mark]), [['a', 0, '•'], ['b', 1, '◦'], ['c', 2, '1.'], ['x', 0, ''], ['y', 0, '•']]);
+});
+
+test('a list in a table cell: lines that start with "- " or "1. ", split at <br>s; their marks aren\'t letters', () => {
+    const v = '| A |\n|---|\n| - one<br>- two<br>after<br>3. `- x` |';
+    const t = Slop.blocksOf(v)[0];
+    const [s, e] = Slop.cellsOf(v, t.at, t.e)[1].cells[0];
+    assert.deepEqual(Slop.linesIn(v, s, e).map((l) => [v.slice(l.s, l.to), l.mark]), [['one', '•'], ['two', '•'], ['after', ''], ['`- x`', '3.']]);
+    assert.deepEqual(Slop.linesIn('| a - b |', 2, 7).map((l) => l.mark), ['']);
+    assert.equal(Slop.makeup([v]).letters, 'A'.length + 'onetwoafter'.length + '-x'.length);
+});
+
+test('a <br> is a line break, as a markdown table\'s cell has its lines: one character as the words read, not a letter', () => {
+    const v = 'a<br>b <BR/> c `<br>`';
+    assert.deepEqual(Slop.readOf(v).words, 'a\nb \n c <br>');
+    assert.equal(Slop.render(v), '<span class="slop-ai">a</span><br><span class="slop-ai">b </span><br><span class="slop-ai"> c </span><span class="code"><span class="slop-data">&lt;br&gt;</span></span>');
+    assert.equal(Slop.editRead(v, 1, 2, ''), 'ab <BR/> c `<br>`', 'deleting the line break takes all of it');
+    assert.equal(Slop.makeup(['a<br>b']).letters, 2);
+});
+
+test('a table of 2,000 rows is read once, not once a cell: every cell drawn in well under a second', () => {
+    const rows = Array.from({ length: 2000 }, (_, i) => `| ${i} | words in row ${i} | x |`).join('\n');
+    const v = ['# Big\n\n', { me: '| n | words | more |\n|---|---|---|\n' }, rows];
+    const t0 = performance.now();
+    const b = Slop.blocksOf(v).find((x) => x.tag === 'TABLE');
+    const cells = Slop.cellsOf(Slop.plain(v), b.at, b.e).flatMap((r) => r.cells);
+    const html = cells.map(([s, e]) => Slop.render(Slop.slice(v, s, e))).join('');
+    const took = performance.now() - t0;
+    assert.equal(cells.length, 6003);
+    assert.ok(html.includes('words in row 1999'));
+    assert.ok(took < 1000, `took ${Math.round(took)}ms`);
 });
 
 test('markdown lists: "- ", "* ", "+ " or "1. " lines, from where a paragraph has one, a line without a mark in the item before', () => {
@@ -161,10 +225,10 @@ test('mergeLines: an agent\'s edit in the file and the editor\'s own, in one tex
     const theirs = '# Title\n\nOne.\n\nTwo, longer.\n\nThree.';
     // each side's lines where only it changed them, with their authors
     assert.deepEqual(Slop.mergeLines(base, mine, theirs), [{ me: '# My title' }, '\n\nOne.\n\nTwo, longer.\n\nThree.']);
-    // both added at the end: both kept, mine first, a blank line between
+    // both added at the end: both kept, mine first, and no clash (nothing was set aside)
     const clashes = [];
     assert.deepEqual(Slop.mergeLines('A.', ['A.\n\n', { me: 'Mine.' }], 'A.\n\nTheirs.', clashes), ['A.\n\n', { me: 'Mine.' }, '\n\nTheirs.']);
-    assert.equal(clashes.length, 1);
+    assert.equal(clashes.length, 0);
     // the same change on both sides is no clash
     const none = [];
     assert.equal(Slop.mergeLines('A.', 'A.\nB.', 'A.\nB.', none), 'A.\nB.');
@@ -174,6 +238,38 @@ test('mergeLines: an agent\'s edit in the file and the editor\'s own, in one tex
     // rebase with it: texts only one side changed are that side's
     const out = Slop.rebase({ version: 1, a: { x: '1', y: 'Y.' } }, { version: 1, a: { x: [{ me: 'Mine.' }], y: 'Y.' } }, { version: 2, a: { x: '1', y: 'Y, by an agent.' } }, Slop.mergeLines);
     assert.deepEqual(out, { version: 2, a: { x: [{ me: 'Mine.' }], y: 'Y, by an agent.' } });
+});
+
+test('mergeLines: a line both changed is merged by cells or words, never doubled', () => {
+    const row = (two, three) => `| a | b | c |\n|---|---|---|\n| one | ${two} | ${three} |\n| x | y | z |`;
+    const base = row('two', 'three');
+    const mine = ['| a | b | c |\n|---|---|---|\n| one | ', { me: 'TWO' }, ' | three |\n| x | y | z |'];
+    // another cell of the same row: both changes, in the one row
+    const none = [];
+    assert.deepEqual(Slop.mergeLines(base, mine, row('two', 'three, longer'), none), ['| a | b | c |\n|---|---|---|\n| one | ', { me: 'TWO' }, ' | three, longer |\n| x | y | z |']);
+    assert.equal(none.length, 0);
+    // the same cell: one side's cell, and where it is
+    const clashes = [];
+    const merged = Slop.mergeLines(base, mine, row('deux', 'three'), clashes);
+    assert.equal(Slop.plain(merged), row('TWO', 'three'));
+    assert.deepEqual(clashes.map(([s, e]) => Slop.plain(merged).slice(s, e)), ['TWO']);
+    const theirs = [];
+    assert.equal(Slop.mergeLines(base, mine, row('deux', 'three'), theirs, 'theirs'), row('deux', 'three'));
+    assert.equal(theirs.length, 1);
+    // the same cell, words apart in it: both; words right next to each other: one side's
+    const long = row('two words here', 'three');
+    assert.equal(Slop.plain(Slop.mergeLines(long, ['| a | b | c |\n|---|---|---|\n| one | ', { me: 'TWO' }, ' words here | three |\n| x | y | z |'], row('two words there', 'three'))), row('TWO words there', 'three'));
+    const near = [];
+    assert.equal(Slop.plain(Slop.mergeLines(base, ['| a | b | c |\n|---|---|---|\n| one | two ', { me: 'more' }, ' | three |\n| x | y | z |'], row('Two', 'three'), near)), row('two more', 'three'));
+    assert.equal(near.length, 1);
+    // rows added at one place: both, one after the other, the table whole
+    assert.equal(Slop.plain(Slop.mergeLines(base, [`${base}\n`, { me: '| m | m | m |' }], `${base}\n| t | t | t |`)), `${base}\n| m | m | m |\n| t | t | t |`);
+    // prose: words apart are both changes; the same words, or words right next to each other, keep the line of one side
+    assert.deepEqual(Slop.mergeLines('The quick brown fox jumps.', ['The ', { me: 'slow' }, ' brown fox jumps.'], 'The quick brown fox leaps.'), ['The ', { me: 'slow' }, ' brown fox leaps.']);
+    assert.deepEqual(Slop.mergeLines('| a | Title |', ['| a | ', { me: 'Mine' }, ' |'], '| a | Title screen |'), ['| a | ', { me: 'Mine' }, ' |']);
+    const prose = [];
+    assert.deepEqual(Slop.mergeLines('The quick fox.', ['The ', { me: 'slow' }, ' fox.'], 'The fast fox.', prose), ['The ', { me: 'slow' }, ' fox.']);
+    assert.deepEqual(prose, [[0, 13]]);
 });
 
 test('lists without marking: a group\'s paragraphs in alike elements with one parent', () => {
