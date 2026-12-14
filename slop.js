@@ -21,6 +21,8 @@
    editor, which saves back into the file; with Slop.start({edit: 'local'}) it gets one that saves in the browser. */
 const Slop = (() => {
     'use strict';
+    // which release this is: package.json's version. `slop-editor outdated` reads it in pages that inline this file
+    const VERSION = '0.7.2';
 
     /* ---------- the format ---------- */
 
@@ -905,7 +907,7 @@ const Slop = (() => {
         return out;
     }
 
-    const core = { BUILTIN, plain, applyEdit, readOf, editRead, readSpan, restyle, excerpt, styledAround, paragraphSpans, blocksOf, cellsOf, itemsOf, linesIn, renumber, alignsOf, structureOf, slice, splice, reslop, unslop, assign, overlay, reattribute, runs, readable, render, makeup, share, percent, repeats, rebase, mergeLines, listsIn, wordsOf, paragraphsOf, vars };
+    const core = { version: VERSION, BUILTIN, plain, applyEdit, readOf, editRead, readSpan, restyle, excerpt, styledAround, paragraphSpans, blocksOf, cellsOf, itemsOf, linesIn, renumber, alignsOf, structureOf, slice, splice, reslop, unslop, assign, overlay, reattribute, runs, readable, render, makeup, share, percent, repeats, rebase, mergeLines, listsIn, wordsOf, paragraphsOf, vars };
     if (typeof document === 'undefined') return core; // Node (the CLI and the tests) only needs the format
 
     /* ---------- the block ---------- */
@@ -2776,7 +2778,8 @@ const Slop = (() => {
         function seen(target) {
             const box = scroller(target);
             const top = box ? Math.max(box.getBoundingClientRect().top, 0) : 0;
-            const bottom = Math.min(box ? box.getBoundingClientRect().bottom : innerHeight, innerWidth <= 900 ? aside.getBoundingClientRect().top : innerHeight);
+            const a = aside.getBoundingClientRect(); // on a narrow screen the editor is along the bottom, unless the bar was moved
+            const bottom = Math.min(box ? box.getBoundingClientRect().bottom : innerHeight, innerWidth <= 900 && a.top > innerHeight / 2 ? a.top : innerHeight);
             return { box, top, bottom };
         }
         const tall = (target) => { const { top, bottom } = seen(target); return target.getBoundingClientRect().height > (bottom - top) * 0.8; };
@@ -3006,6 +3009,7 @@ const Slop = (() => {
             inPlace = on;
             store.set('slop-editor-place', on ? 'page' : 'panel');
             aside.classList.toggle('sp-mini', on);
+            aside.querySelector('.sp-head').title = on ? 'Drag to move. Against the left or right edge it stands on end. Double-click to put it back' : 'Drag to move, or drag an edge to resize. Double-click to put it back';
             modeBtn.innerHTML = on ? 'Panel' : SHRINK;
             modeBtn.title = on ? 'Show every text in the panel' : 'Shrink the editor to a bar. You type into the page either way';
             modeBtn.setAttribute('aria-label', on ? 'Show the panel' : 'Shrink to a bar');
@@ -3304,7 +3308,11 @@ const Slop = (() => {
             const typed = now.slice(a, now.length - (before.length - b)).replaceAll(OBJ, '');
             replaced = null;
             // in a table's cell, a pipe typed is a letter, and a line break a <br>
-            const part = cellAt(sp, a)?.list === false ? editRead(sp.part, a, b, typed.replace(/[\\*`[\]{|]/g, '\\$&').replace(/\n/g, '<br>'), 'me', true) : editRead(sp.part, a, b, typed);
+            let part = cellAt(sp, a)?.list === false ? editRead(sp.part, a, b, typed.replace(/[\\*`[\]{|]/g, '\\$&').replace(/\n/g, '<br>'), 'me', true) : editRead(sp.part, a, b, typed);
+            // typed where ⌘B (⌘I, ⌘E) was pressed with a caret: those letters bold, or not
+            const n = nextStyle;
+            nextStyle = null;
+            if (n && n.path === sp.path && n.j === sp.j && n.k === a && a === b && typed.length) n.keys.forEach((key) => { part = restyle(part, a, a + typed.length, { [key]: true }); });
             commit(sp, splice(sp.value, sp.s, sp.e, part), sp.j, at, true);
             // in data-slop-md, a line typed into a heading ("## ") is a block of its own: the caret follows it
             if (isMd(sp.owner)) {
@@ -3334,10 +3342,12 @@ const Slop = (() => {
             if (!sp) return;
             let [a, b] = readSel(x, sp.part);
             const k = a === b ? a : null;
-            // just a caret: the bold (or italic, code, link) it's in comes off, and it stays where it is. Elsewhere, nothing
+            // just a caret: in the middle of a bold (or italic, code, link), it comes off those words, and the caret stays
+            // where it is. Anywhere else (the end of a text, the edge of a bold), it's for what's typed next
             if (k !== null) {
                 const [key] = Object.keys(how);
                 const r = styledAround(sp.part, k, key);
+                if (key !== 'link' && !asWritten() && !(r && r[0] < k && k < r[1])) { styleNext(sp, k, key); return; }
                 if (!r) return;
                 [a, b] = r;
                 how = { [key]: key === 'link' ? null : true };
@@ -3346,6 +3356,23 @@ const Slop = (() => {
             const [s, e] = k === null ? written(part, a, b) : [written(part, k, k + 1)[0], written(part, k, k + 1)[0]];
             commit(sp, splice(sp.value, sp.s, sp.e, part), sp.j, s, false, e);
         }
+        /* ⌘B, ⌘I or ⌘E with a caret where the words aren't styled on both sides: the next letters typed there are made
+           bold (italic, code), or not, if they'd be bold anyway (after a bold). Again, it's as before. Kept until something
+           is typed there (`reconcile` restyles it; what's typed after it follows, as it does after any bold), the caret
+           moves or the text is left */
+        let nextStyle = null; // {path, j, k, keys: Set}
+        const STYLE = { b: 'bold', i: 'italic', code: 'code' };
+        function styleNext(sp, k, key) {
+            const n = nextStyle?.path === sp.path && nextStyle.j === sp.j && nextStyle.k === k ? nextStyle : { path: sp.path, j: sp.j, k, keys: new Set() };
+            if (n.keys.has(key)) n.keys.delete(key);
+            else n.keys.add(key);
+            nextStyle = n.keys.size ? n : null;
+            // what a letter typed here would be, and with the keys
+            const typed = styledChars(editRead(sp.part, k, k, 'x'))[k] ?? {};
+            const say = Object.keys(STYLE).filter((s) => Boolean(typed[s]) !== n.keys.has(s)).map((s) => STYLE[s]);
+            status(`What you type next: ${say.length ? say.join(', ') : 'plain'}`);
+        }
+        const dropNext = () => { nextStyle = null; };
         function linkAt(x) {
             if (isMd(hostOf(x)) && across(hostOf(x))) { status('Select words in one paragraph'); return; }
             const sp = spot(x);
@@ -4148,6 +4175,8 @@ const Slop = (() => {
             if (!x) return;
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.stopPropagation(); step(!e.shiftKey); return; }
             const style = { b: 'b', i: 'i', e: 'code' }[e.key.toLowerCase()];
+            // a key that moves the caret or changes the words otherwise: what ⌘B was for, with a caret, is off
+            if (!['Shift', 'Meta', 'Control', 'Alt', 'CapsLock', 'Process', 'Dead', 'Unidentified'].includes(e.key) && (((e.metaKey || e.ctrlKey) && !style) || e.key.length > 1)) dropNext();
             if ((e.metaKey || e.ctrlKey) && !e.altKey && style) { e.preventDefault(); format(x, { [style]: true }); return; }
             if ((e.metaKey || e.ctrlKey) && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); linkAt(x); return; }
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'u') { e.preventDefault(); return; }
@@ -4256,7 +4285,9 @@ const Slop = (() => {
             numbers();
             paintFloat();
         });
+        document.addEventListener('pointerdown', dropNext, true);
         document.addEventListener('focusout', (e) => {
+            if (liveOf(e.target)) dropNext();
             if (!liveOf(e.target) && !float.contains(e.target)) return;
             // focus going to another text, or into the row (its switch, ⌘K's link form): the row stays. Without a click, focusout
             // comes before the focus lands, so where it's going is relatedTarget
@@ -4592,7 +4623,7 @@ const Slop = (() => {
         try { rect = JSON.parse(store.get(RECT)) ?? {}; } catch { /* docked */ }
         function place() {
             aside.removeAttribute('style');
-            if (inPlace) return;
+            if (inPlace) { placeBar(); return; }
             if (narrow()) {
                 if (rect.sheet) aside.style.height = `${clamp(rect.sheet, 200, innerHeight - 16)}px`;
                 return;
@@ -4639,12 +4670,68 @@ const Slop = (() => {
             target.addEventListener('pointerup', up);
             target.addEventListener('pointercancel', up);
         }
+        /* the bar moves too: dragged anywhere, it's kept from the window's nearer edges, so it grows away from them as its
+           status changes. Held against the left or right edge, it stands on end there (`sp-tall`). On a phone it stays
+           along the bottom */
+        const phone = () => innerWidth <= 420;
+        function placeBar() {
+            const b = rect.bar;
+            aside.classList.toggle('sp-tall', Boolean(b?.side) && !phone());
+            if (!b || phone()) return;
+            const put = (x, y) => {
+                [[b.h, 'left', 'right', x], [b.v, 'top', 'bottom', y]].forEach(([side, one, two, v]) => {
+                    aside.style.setProperty(side, `${v}px`, 'important');
+                    aside.style.setProperty(side === one ? two : one, 'auto', 'important');
+                });
+            };
+            if (b.side) aside.style.setProperty('max-height', 'calc(100vh - 16px)', 'important');
+            put(b.x, b.y);
+            const { width, height } = aside.getBoundingClientRect(); // its size where it is, then kept in the window
+            put(clamp(b.x, 8, innerWidth - width - 8), clamp(b.y, 8, innerHeight - height - 8));
+        }
+        function dragBar(e) {
+            if (e.button !== 0 || phone()) return;
+            e.preventDefault();
+            const start = aside.getBoundingClientRect();
+            const held = { x: e.clientX - start.left, y: e.clientY - start.top }; // where the pointer holds the bar
+            const tall = aside.classList.contains('sp-tall');
+            // switching between flat and on end, the pointer stays on its title
+            const flat = tall ? { x: 40, y: 18 } : held;
+            const upright = tall ? held : { x: 0, y: 18 };
+            const target = e.currentTarget;
+            target.setPointerCapture(e.pointerId);
+            document.documentElement.classList.add('slop-dragging');
+            const EDGE = 40;
+            const move = (ev) => {
+                const side = ev.clientX < EDGE ? 'left' : ev.clientX > innerWidth - EDGE ? 'right' : null;
+                rect.bar = side ? { side, h: side, x: 8, v: 'top', y: ev.clientY - upright.y } : { h: 'left', x: ev.clientX - flat.x, v: 'top', y: ev.clientY - flat.y };
+                place();
+            };
+            const up = () => {
+                target.removeEventListener('pointermove', move);
+                target.removeEventListener('pointerup', up);
+                target.removeEventListener('pointercancel', up);
+                document.documentElement.classList.remove('slop-dragging');
+                if (!rect.bar) return;
+                const r = aside.getBoundingClientRect();
+                const h = rect.bar.side ?? (r.left + r.width / 2 < innerWidth / 2 ? 'left' : 'right');
+                const v = r.top + r.height / 2 < innerHeight / 2 ? 'top' : 'bottom';
+                rect.bar = { side: rect.bar.side, h, x: h === 'left' ? r.left : innerWidth - r.right, v, y: v === 'top' ? r.top : innerHeight - r.bottom };
+                store.set(RECT, JSON.stringify(rect));
+                place();
+            };
+            target.addEventListener('pointermove', move);
+            target.addEventListener('pointerup', up);
+            target.addEventListener('pointercancel', up);
+        }
         const head = $('.sp-head');
-        head.addEventListener('pointerdown', (e) => { if (!e.target.closest('button') && !inPlace) drag(e, 'move'); });
+        head.addEventListener('pointerdown', (e) => { if (!e.target.closest('button')) { if (inPlace) dragBar(e); else drag(e, 'move'); } });
+        // double-click: back where it starts (the bar, or the panel, whichever is showing)
         head.addEventListener('dblclick', (e) => {
             if (e.target.closest('button')) return;
-            rect = {};
-            store.drop(RECT);
+            if (inPlace) delete rect.bar;
+            else { delete rect.box; delete rect.sheet; }
+            store.set(RECT, JSON.stringify(rect));
             place();
         });
         aside.querySelectorAll('.sp-edge').forEach((x) => x.addEventListener('pointerdown', (e) => drag(e, x.dataset.edge)));

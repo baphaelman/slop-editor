@@ -662,11 +662,23 @@ try {
         await p.keyboard.press('Meta+b');
         assert.equal(await get(p, 'how.p1'), 'The agent wrote this.');
         assert.deepEqual(await p.evaluate(() => [getSelection().isCollapsed, getSelection().anchorOffset]), [true, 1]);
-        const said = await p.textContent('.sp-status');
+        // in plain words, at a text's end, or at a bold's edge, ⌘B and ⌘I are for what's typed next: the words don't change
         await p.keyboard.press('Meta+b');
         await p.keyboard.press('Meta+i');
         assert.equal(await get(p, 'how.p1'), 'The agent wrote this.');
-        assert.equal(await p.textContent('.sp-status'), said);
+        assert.equal(await p.textContent('.sp-status'), 'What you type next: bold, italic');
+        await p.keyboard.press('Meta+ArrowDown'); // moving the caret drops it
+        await p.keyboard.type('X');
+        await p.keyboard.press('Meta+b');
+        await p.keyboard.type('Yz');
+        await p.keyboard.press('Meta+b'); // after a bold: not bold
+        assert.equal(await p.textContent('.sp-status'), 'What you type next: plain');
+        await p.keyboard.type('w');
+        const now = await get(p, 'how.p1');
+        assert.equal([now].flat().map((r) => (typeof r === 'string' ? r : Object.values(r)[0])).join(''), 'The agent wrote this.X**Yz**w');
+        assert.equal(await p.textContent('[data-slop="how.p1"] strong'), 'Yz');
+        for (let i = 0; i < 6 && JSON.stringify(await get(p, 'how.p1')) !== '"The agent wrote this."'; i++) await p.keyboard.press('Meta+z');
+        assert.equal(await get(p, 'how.p1'), 'The agent wrote this.');
     });
 
     await check('on the page: words copied keep their authors and markup when pasted on the page', async () => {
@@ -708,6 +720,30 @@ try {
         assert.equal(await p.$eval(`${field('how.p1')} textarea`, (t) => t.value), 'The agent wrote this. Yes.');
         await p.click('.sp-mode');
         assert.ok(await p.$eval('.slop-panel', (x) => x.classList.contains('sp-mini')));
+    });
+
+    await check('the bar is dragged by its title; against a side it stands on end; a double-click puts it back', async () => {
+        const box = () => p.$eval('.slop-panel', (x) => { const r = x.getBoundingClientRect(); return { l: r.left, t: r.top, w: r.width, h: r.height, tall: x.classList.contains('sp-tall') }; });
+        const was = await box();
+        const t = await p.$eval('.slop-panel .sp-head h2', (x) => { const r = x.getBoundingClientRect(); return { x: r.left + 10, y: r.top + r.height / 2 }; });
+        await p.mouse.move(t.x, t.y);
+        await p.mouse.down();
+        await p.mouse.move(400, 200, { steps: 4 });
+        await p.mouse.up();
+        let now = await box();
+        assert.ok(Math.abs(now.l - (400 - 10 - (t.x - 10 - was.l))) < 3 && !now.tall, JSON.stringify(now));
+        await p.mouse.move(410, now.t + 10);
+        await p.mouse.down();
+        await p.mouse.move(1275, 300, { steps: 4 });
+        await p.mouse.up();
+        now = await box();
+        assert.ok(now.tall && now.h > now.w && Math.round(1280 - now.l - now.w) === 8, JSON.stringify(now));
+        // its switches still work on end
+        await p.click('.slop-panel .sp-colors:not(.sp-source)');
+        await p.click('.slop-panel .sp-colors:not(.sp-source)');
+        await p.dblclick('.slop-panel .sp-head h2');
+        now = await box();
+        assert.ok(!now.tall && Math.abs(now.l - was.l) < 2 && Math.abs(now.t - was.t) < 2, JSON.stringify(now));
     });
     await p.close();
 
