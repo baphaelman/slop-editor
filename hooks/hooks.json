@@ -1,10 +1,19 @@
 {
-  "description": "At the start of a session, tell the agent about categories the user asked an agent to find (slop-editor pending).",
+  "description": "At the start of a session, tell the agent about categories the user asked an agent to find (slop-editor pending), and pages or projects on an older slop-editor (slop-editor outdated).",
   "hooks": {
     "SessionStart": [
       {
         "hooks": [
-          { "type": "command", "command": "node \"${CLAUDE_PLUGIN_ROOT}/cli.mjs\" pending --hook", "timeout": 15 }
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/cli.mjs\" pending --hook",
+            "timeout": 15
+          },
+          {
+            "type": "command",
+            "command": "node \"${CLAUDE_PLUGIN_ROOT}/cli.mjs\" outdated --hook",
+            "timeout": 15
+          }
         ]
       }
     ]

@@ -393,6 +393,26 @@ test('pending: categories the user asked an agent to find, and the session hook\
     assert.equal(run('--hook'), ''); // nothing waiting: nothing said
 });
 
+test('slop.js says the version package.json does; outdated finds pages with older code inlined', async () => {
+    const pkg = JSON.parse(await readFile(new URL('package.json', import.meta.url), 'utf8'));
+    assert.equal(Slop.version, pkg.version);
+    const dir = await mkdtemp(path.join(tmpdir(), 'slop-outdated-'));
+    const page = (code) => `<style id="slop-css">\n.x{}\n</style><script type="application/json" id="slop-text">{"version":1}</script><script id="slop-js">\n${code}\n</script>`;
+    await writeFile(path.join(dir, 'old.html'), page("const VERSION = '0.7.1';"));
+    await writeFile(path.join(dir, 'before.html'), page('// no version'));
+    await writeFile(path.join(dir, 'later.html'), page("const VERSION = '99.0.0';"));
+    await writeFile(path.join(dir, 'now.html'), page(''));
+    const cli = (...a) => execFileSync(process.execPath, [new URL('cli.mjs', import.meta.url).pathname, ...a], { cwd: dir, encoding: 'utf8' });
+    cli('sync', 'now.html');
+    const out = cli('outdated');
+    assert.match(out, /old\.html \(0\.7\.1\)/);
+    assert.match(out, /before\.html \(before 0\.7\.2\)/);
+    assert.ok(!/later|now\.html/.test(out), out);
+    assert.match(JSON.parse(cli('outdated', '--hook')).hookSpecificOutput.additionalContext, /Before you ship[\s\S]*/);
+    cli('sync', 'old.html', 'before.html');
+    assert.equal(cli('outdated', '--hook'), '');
+});
+
 test('history: what each commit did to who wrote what', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'slop-history-'));
     const page = path.join(dir, 'page.html');
