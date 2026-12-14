@@ -15,12 +15,14 @@
 //   slop-editor check <page.html>     what the text is made of, the repeated text, and texts the page uses but the block lacks
 //   slop-editor history <page.html>   what each git commit did to who wrote what (a page, or a block kept as .json)
 //   slop-editor pending [dir|page …]  categories the user asked an agent to find (all pages under the folder by default)
+//   slop-editor outdated [dir|page …] pages with older inlined code than this copy, projects with an older package than npm's
 //              [--hook]               as a Claude Code SessionStart hook's context, and nothing when there are none
 import http from 'node:http';
 import net from 'node:net';
 import { readFile, writeFile, rename, stat, readdir, mkdir } from 'node:fs/promises';
 import { existsSync, watchFile } from 'node:fs';
-import { spawn, execFile } from 'node:child_process';
+import { spawn, execFile, execFileSync } from 'node:child_process';
+import { homedir } from 'node:os';
 import path from 'node:path';
 import { markup } from './markup.mjs';
 import { textFileIn } from './vite.mjs';
@@ -316,6 +318,83 @@ async function pending(targets, hook) {
     console.log(asked.length ? `Waiting for an agent to find:\n${lines.join('\n')}` : 'No categories are waiting for an agent.');
 }
 
+/* ---------- older copies ---------- */
+
+// a page that inlines older code than this CLI's, or a project whose installed package is older than npm's latest. At a
+// session's start (the plugin's hook) the agent is told, so it updates them before they ship. Read without the network
+// for pages; one request to npm (3 seconds at most) for packages
+const newer = (a, b) => { // is version a newer than b
+    const [x, y] = [a, b].map((v) => String(v).split(/[.-]/).map((n) => parseInt(n, 10) || 0));
+    for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] > y[i];
+    return false;
+};
+async function outdated(targets, hook) {
+    const own = JSON.parse(await readFile(path.join(here, 'package.json'), 'utf8')).version;
+    const js = inline(await readFile(path.join(here, 'slop.js'), 'utf8'));
+    const css = inline(await readFile(path.join(here, 'slop.css'), 'utf8'));
+    const files = [];
+    for (const t of targets) {
+        if (path.resolve(t) === here || path.resolve(t).startsWith(here + path.sep)) continue; // this package's own pages
+        if (hook && [homedir(), path.parse(t).root].includes(path.resolve(t))) continue; // a session outside any project
+        if (!(await stat(t)).isDirectory()) { files.push(t); continue; }
+        const wanted = /(\.html?|(^|\/)package\.json)$/i;
+        // in a git repository, only what it keeps (not what it ignores: screenshots' copies, builds)
+        let kept = null;
+        try { kept = execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard'], { cwd: t, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], maxBuffer: 64e6 }).split('\0'); } catch { /* not one */ }
+        if (kept) files.push(...kept.filter((f) => wanted.test(f) && !f.split('/').some((d) => SKIP.has(d))).map((f) => path.join(t, f)));
+        else files.push(...await pagesIn(t, [], 0, wanted));
+    }
+    const pages = [];
+    const projects = [];
+    for (const file of files) {
+        try {
+            if ((await stat(file)).size > 5e6) continue;
+            const s = await readFile(file, 'utf8');
+            const rel = path.relative(process.cwd(), file) || file;
+            if (path.basename(file) === 'package.json') {
+                const pkg = JSON.parse(s);
+                const wanted = pkg.dependencies?.['slop-editor'] ?? pkg.devDependencies?.['slop-editor'];
+                if (!wanted || pkg.name === 'slop-editor') continue;
+                const there = await readFile(path.join(path.dirname(file), 'node_modules', 'slop-editor', 'package.json'), 'utf8').catch(() => null);
+                projects.push({ dir: path.relative(process.cwd(), path.dirname(file)) || '.', installed: there ? JSON.parse(there).version : null });
+                continue;
+            }
+            const code = SCRIPT.exec(s)?.[0];
+            if (!code || !STYLE.test(s)) continue;
+            const v = /const VERSION = '([^']+)'/.exec(code)?.[1] ?? null;
+            if (v && newer(v, own)) continue; // newer than this copy: not ours to say
+            const same = s.includes(`\n${js}\n</script>`) && s.includes(`\n${css}\n</style>`);
+            if (!same) pages.push({ file: rel, v });
+        } catch { /* not a page or package we can read */ }
+    }
+    let latest = null;
+    if (projects.length) {
+        try {
+            const r = await fetch('https://registry.npmjs.org/slop-editor/latest', { signal: AbortSignal.timeout(3000) });
+            latest = (await r.json()).version ?? null;
+        } catch { /* offline: say nothing about packages */ }
+    }
+    const behind = projects.filter((p) => latest && (!p.installed || newer(latest, p.installed)));
+    const cli = path.join(here, 'cli.mjs');
+    const lines = [];
+    if (pages.length) {
+        lines.push(`Pages with older slop-editor code inlined than this one (${own}):`, ...pages.slice(0, 12).map((p) => `- ${p.file} (${p.v ?? 'before 0.7.2'})`), ...(pages.length > 12 ? [`- and ${pages.length - 12} more (\`slop-editor outdated\` lists them all)`] : []),
+            `Update each with \`node "${cli}" sync <page>\` (or \`slop-editor sync <page>\`): it rewrites only the inlined code, never the words.`);
+    }
+    if (behind.length) {
+        lines.push(`Projects with an older slop-editor package installed than npm's latest (${latest}):`, ...behind.map((p) => `- ${p.dir} (${p.installed ?? 'not installed'})`),
+            'Update each with `npm install slop-editor@latest` in its folder, then check that it still builds.');
+    }
+    if (hook) {
+        if (!lines.length) return;
+        const context = `The slop editor: some of this project's copies are behind.\n${lines.join('\n')}\n`
+            + 'Before you ship, deploy, publish or commit any of these pages or projects in this session, update them as above, and tell the user you did (one line). Leave them alone otherwise.';
+        console.log(JSON.stringify({ hookSpecificOutput: { hookEventName: 'SessionStart', additionalContext: context } }));
+        return;
+    }
+    console.log(lines.length ? lines.join('\n') : `Nothing here is behind: pages on ${own}${latest ? `, packages on npm's ${latest}` : ''}.`);
+}
+
 /* ---------- edit ---------- */
 
 const TYPES = {
@@ -525,9 +604,9 @@ const hookFlag = args.includes('--hook') && args.splice(args.indexOf('--hook'), 
 const titleFlag = flag('--title');
 const [cmd, ...rest] = args;
 const files = (cmd === 'md' && !rest.length ? ['notes.html'] : rest).map((f) => path.resolve(f));
-const usage = 'usage: slop-editor install <page.html | file.jsx | folder> [--auto] [--author ai|me] [--text words.json] [--dry-run] | sync <page.html …> | edit <page.html> [--port N] [--no-open] | md [page.html] [--title "…"] [--port N] [--no-open] | check <page.html …> | history <page.html> | pending [dir|page …] [--hook]';
+const usage = 'usage: slop-editor install <page.html | file.jsx | folder> [--auto] [--author ai|me] [--text words.json] [--dry-run] | sync <page.html …> | edit <page.html> [--port N] [--no-open] | md [page.html] [--title "…"] [--port N] [--no-open] | check <page.html …> | history <page.html> | pending [dir|page …] [--hook] | outdated [dir|page …] [--hook]';
 
-if (cmd !== 'help' && cmd !== 'pending' && cmd && !files.length) {
+if (cmd !== 'help' && cmd !== 'pending' && cmd !== 'outdated' && cmd && !files.length) {
     console.error(usage);
     process.exit(1);
 }
@@ -595,6 +674,12 @@ try {
             await pending(files.length ? files : [process.cwd()], hookFlag);
         } catch (e) {
             if (!hookFlag) throw e; // a session's start never fails on this
+        }
+    } else if (cmd === 'outdated') {
+        try {
+            await outdated(files.length ? files : [process.cwd()], hookFlag);
+        } catch (e) {
+            if (!hookFlag) throw e;
         }
     } else {
         console.log(usage);

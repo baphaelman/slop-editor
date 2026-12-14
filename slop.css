@@ -336,13 +336,23 @@ html:not(.slop-editing) .slop-empty { display: none !important; }
 .sp-mode:hover { border-color: var(--_ink-3); }
 .slop-panel.sp-mini { top: auto !important; left: auto !important; right: max(16px, env(safe-area-inset-right, 0px)) !important; bottom: max(16px, env(safe-area-inset-bottom, 0px)) !important; width: auto !important; max-width: calc(100vw - 32px); height: auto !important; border-radius: 14px; }
 .sp-mini > :not(.sp-head), .sp-mini .sp-grip { display: none !important; }
-.sp-mini .sp-head { align-items: center; padding: 8px 8px 8px 14px; cursor: default; }
+.sp-mini .sp-head { align-items: center; padding: 8px 8px 8px 14px; }
 .sp-mini .sp-head h2 { font-size: 0.88rem; }
 .sp-mini .sp-head > div { flex: 1 1 auto; min-width: 0; }
 .sp-mini .sp-head h2, .sp-mini .sp-status { min-height: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .sp-mini .sp-status[data-kind="warn"] { white-space: normal; max-width: 30em; } /* a clash between the file and the tab: its links can't be cut off */
 .sp-mini .sp-colors { margin-left: 8px; }
 .sp-colors.sp-source, .sp-mini .sp-colors.sp-source { margin-left: 0; }
+/* the bar on end, against the left or right edge */
+.slop-panel.sp-mini.sp-tall { width: 104px !important; max-width: none; overflow-y: auto; }
+.sp-tall .sp-head { flex-direction: column; align-items: stretch; gap: 6px; padding: 10px 8px; }
+.sp-tall .sp-head > div { flex: none; text-align: center; }
+.sp-tall .sp-head h2, .sp-tall .sp-status { white-space: normal; overflow: visible; }
+.sp-tall .sp-save { order: 1; padding: 0 6px; }
+.sp-tall .sp-colors, .sp-tall .sp-colors.sp-source { order: 2; margin-left: 0; justify-content: flex-start; }
+.sp-tall .sp-mode { order: 3; }
+.sp-tall .sp-source .sp-long { display: none; }
+.sp-tall .sp-source .sp-short { display: inline; }
 .sp-source .sp-short { display: none; }
 @media (max-width: 420px) {
   .sp-head { gap: 6px; }
