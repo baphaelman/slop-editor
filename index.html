@@ -30,6 +30,8 @@
   nav { display: flex; gap: 16px; margin-left: auto; font-size: 0.88rem; color: var(--ink-2); overflow-x: auto; scrollbar-width: none; }
   nav a { text-decoration: none; white-space: nowrap; }
   nav a:hover { color: var(--ink); }
+  /* With the panel collapsed, clicks go to the link. Expand it to edit the label in place. */
+  body:has(.slop-panel.sp-mini) header.top nav a > [data-slop] { pointer-events: none; }
 
   /* the Slop-o-meter: its own band at the top, a big pie with its labels to the right */
   .meter-band { padding: 22px 0; border-bottom: 1px solid var(--rule); }
@@ -58,6 +60,12 @@
   pre { margin: 0 0 16px; padding: 14px 16px; border-radius: 12px; background: var(--panel); border: 1px solid var(--rule); overflow-x: auto; line-height: 1.6; }
   pre .c { color: var(--ink-3); }
 
+  @media (max-width: 560px) {
+    header.top .wrap { flex-direction: column; gap: 4px; height: 76px; justify-content: center; }
+    nav { width: 100%; justify-content: space-between; gap: 6px; font-size: clamp(12px, 3.6vw, 15px); }
+    section { scroll-margin-top: 76px; }
+  }
+
   .paste { display: grid; gap: 10px; margin: 20px 0 18px; }
   .paste textarea { width: 100%; min-height: 130px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--rule); background: var(--panel); color: var(--ink); font: 0.92rem/1.5 var(--mono); resize: vertical; }
   .paste textarea:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
@@ -81,11 +89,11 @@
   <div class="wrap">
     <a class="mark" href="#"><i aria-hidden="true"></i>Slop editor</a>
     <nav>
-      <a href="#how" data-slop="nav.how"></a>
-      <a href="#repeats" data-slop="nav.repeats"></a>
-      <a href="#try" data-slop="nav.try"></a>
-      <a href="#install" data-slop="nav.install"></a>
-      <a href="#react" data-slop="nav.react"></a>
+      <a href="#how"><span data-slop="nav.how"></span></a>
+      <a href="#repeats"><span data-slop="nav.repeats"></span></a>
+      <a href="#try"><span data-slop="nav.try"></span></a>
+      <a href="#install"><span data-slop="nav.install"></span></a>
+      <a href="#react"><span data-slop="nav.react"></span></a>
     </nav>
   </div>
 </header>
