@@ -30,6 +30,8 @@
   nav { display: flex; gap: 16px; margin-left: auto; font-size: 0.88rem; color: var(--ink-2); overflow-x: auto; scrollbar-width: none; }
   nav a { text-decoration: none; white-space: nowrap; }
   nav a:hover { color: var(--ink); }
+  /* With the panel collapsed, clicks go to the link. Expand it to edit the label in place. */
+  body:has(.slop-panel.sp-mini) header.top nav a > [data-slop] { pointer-events: none; }
 
   /* the Slop-o-meter: its own band at the top, a big pie with its labels to the right */
   .meter-band { padding: 22px 0; border-bottom: 1px solid var(--rule); }
@@ -58,6 +60,19 @@
   pre { margin: 0 0 16px; padding: 14px 16px; border-radius: 12px; background: var(--panel); border: 1px solid var(--rule); overflow-x: auto; line-height: 1.6; }
   pre .c { color: var(--ink-3); }
 
+  .prompt { padding: 16px; margin-bottom: 22px; background: var(--panel); border: 1px solid var(--rule); border-radius: 12px; }
+  .prompt .code { display: inline-block; max-width: 100%; overflow-wrap: anywhere; }
+  #install details { border-top: 1px solid var(--rule); }
+  #install summary { padding: 12px 0; font-weight: 600; cursor: pointer; }
+  #install summary:hover { color: var(--accent); }
+  #install pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+  @media (max-width: 560px) {
+    header.top .wrap { flex-direction: column; gap: 4px; height: 76px; justify-content: center; }
+    nav { width: 100%; justify-content: space-between; gap: 6px; font-size: clamp(12px, 3.6vw, 15px); }
+    section { scroll-margin-top: 76px; }
+    #install pre { font-size: 13px; padding: 12px; }
+  }
+
   .paste { display: grid; gap: 10px; margin: 20px 0 18px; }
   .paste textarea { width: 100%; min-height: 130px; padding: 12px 14px; border-radius: 12px; border: 1px solid var(--rule); background: var(--panel); color: var(--ink); font: 0.92rem/1.5 var(--mono); resize: vertical; }
   .paste textarea:focus { outline: 2px solid var(--accent); outline-offset: 0; border-color: transparent; }
@@ -81,11 +96,11 @@
   <div class="wrap">
     <a class="mark" href="#"><i aria-hidden="true"></i>Slop editor</a>
     <nav>
-      <a href="#how" data-slop="nav.how"></a>
-      <a href="#repeats" data-slop="nav.repeats"></a>
-      <a href="#try" data-slop="nav.try"></a>
-      <a href="#install" data-slop="nav.install"></a>
-      <a href="#react" data-slop="nav.react"></a>
+      <a href="#how"><span data-slop="nav.how"></span></a>
+      <a href="#repeats"><span data-slop="nav.repeats"></span></a>
+      <a href="#try"><span data-slop="nav.try"></span></a>
+      <a href="#install"><span data-slop="nav.install"></span></a>
+      <a href="#react"><span data-slop="nav.react"></span></a>
     </nav>
   </div>
 </header>
@@ -139,26 +154,45 @@
 
   <section id="install">
     <h2 data-slop="install.title"></h2>
-    <p data-slop="install.p1"></p>
-<pre><span class="c"># in Claude Code</span>
-/plugin marketplace add baphaelman/slop-editor
-/plugin install slop-editor@slop-editor</pre>
-    <p data-slop="install.p2"></p>
-<pre>npx slop-editor install page.html
+    <p data-slop="install.intro"></p>
+    <p data-slop="install.ask"></p>
+    <div class="prompt">
+      <p data-slop="install.prompt"></p>
+      <button type="button" class="btn primary" id="copy-prompt" aria-live="polite">Copy prompt</button>
+    </div>
+    <p data-slop="install.terminal"></p>
+<pre>npx slop-editor install --auto page.html
 npx slop-editor edit page.html</pre>
-    <p data-slop="install.p3"></p>
+    <p data-slop="install.result"></p>
+    <p data-slop="install.p5"></p>
+    <details>
+      <summary>Optional agent skill</summary>
+      <p data-slop="install.skill"></p>
+<pre>npx skills add baphaelman/slop-editor --skill slop-editor</pre>
+    </details>
+    <details>
+      <summary>Optional Claude Code plugin</summary>
+      <p data-slop="install.p1"></p>
+<pre>/plugin marketplace add baphaelman/slop-editor
+/plugin install slop-editor@slop-editor</pre>
+      <p data-slop="install.p2"></p>
+    </details>
+    <details>
+      <summary>Mark up the page by hand</summary>
+      <p data-slop="install.p3"></p>
 <pre><span class="c">&lt;!-- in the page --&gt;</span>
 &lt;p data-slop="intro.p1"&gt;&lt;/p&gt;
 <span class="c">// in the block</span>
 "intro": { "p1": ["The agent wrote this. ", { "me": "I wrote this." }] }</pre>
-    <p data-slop="install.p4"></p>
-    <p data-slop="install.p5"></p>
+      <p data-slop="install.p4"></p>
+    </details>
   </section>
 
   <section id="react">
     <h2 data-slop="react.title"></h2>
     <p data-slop="react.p1"></p>
-<pre><span class="c"># the AI's words (the default)</span>
+<pre>npm install slop-editor
+<span class="c"># the AI's words (the default)</span>
 npx slop-editor install --auto src
 <span class="c"># words you wrote yourself</span>
 npx slop-editor install --auto --author me src</pre>
@@ -176,7 +210,7 @@ npx slop-editor install --auto --author me src</pre>
 
 <script type="application/json" id="slop-text">
 {
-  "version": 55,
+  "version": 57,
   "nav": {
     "how": [
       {
@@ -420,6 +454,12 @@ npx slop-editor install --auto --author me src</pre>
         "ok": "Install"
       }
     ],
+    "intro": "Use Slop Editor with any coding agent that can run commands, or on your own. You’ll need [Node.js](https://nodejs.org/) 18+ and npm.",
+    "ask": "**With an agent**, tell it which HTML page to edit and paste this prompt.",
+    "prompt": "Add Slop Editor to my HTML page with `npx slop-editor install --auto`. Keep the wording intact, tell me what it skipped, and open the page with `npx slop-editor edit`.",
+    "terminal": "**On your own**, replace `page.html` with your file name and run both commands in its folder.",
+    "result": "The first command marks existing paragraphs, headings and list items as AI text. The second opens the page in your browser. Click **Save** to update the file.",
+    "skill": "For repeat use, install the skill in your project. It shows agents like Codex, Cursor and Gemini CLI how to keep track of who wrote what.",
     "p1": [
       {
         "ok": "With Claude Code"
@@ -435,7 +475,8 @@ npx slop-editor install --auto --author me src</pre>
       },
       {
         "ok": " ask for the slop editor on any page"
-      }
+      },
+      "."
     ],
     "p2": [
       {
@@ -446,11 +487,12 @@ npx slop-editor install --auto --author me src</pre>
       },
       {
         "ok": " the command line does the same"
-      }
+      },
+      " for page setup. The plugin also flags pending requests when a session starts."
     ],
-    "p3": "The words live in a JSON block in the page, and each element names its text with `data-slop`:",
+    "p3": "Run `npx slop-editor install page.html` without `--auto`. Put the words in the page’s JSON block and give each element a matching `data-slop` key.",
     "p4": [
-      "Then run `slop-editor edit`",
+      "Then run `npx slop-editor edit page.html`",
       {
         "me": ", which saves into the file."
       }
@@ -505,7 +547,7 @@ npx slop-editor install --auto --author me src</pre>
   },
   "react": {
     "title": "In a React app",
-    "p1": "On Vite, one command moves each component's text into the block and swaps it for `<SlopText>`:",
+    "p1": "On Vite, install the package, then move each component’s text into the block and swap it for `<SlopText>`.",
     "p2": "It adds the `slopEditor()` plugin and `Slop.start()` too, and lists by line what it couldn't carry. The moved text is AI text unless you say it's yours with `--author me`.",
     "p3": "Then run your dev server. The page opens with the editor, and saves go into `src/slopText.json`. A build has no editor."
   },
@@ -612,6 +654,30 @@ npx slop-editor install --auto --author me src</pre>
     sync();
     Slop.refresh();
   });
+
+  const copyPrompt = document.getElementById('copy-prompt');
+  let resetCopy;
+  copyPrompt.addEventListener('click', async () => {
+    clearTimeout(resetCopy);
+    try {
+      await navigator.clipboard.writeText(Slop.words('install.prompt'));
+      copyPrompt.textContent = 'Copied';
+    } catch {
+      window.getSelection().selectAllChildren(document.querySelector('[data-slop="install.prompt"]'));
+      copyPrompt.textContent = 'Copy the selected text';
+    }
+    resetCopy = setTimeout(() => { copyPrompt.textContent = 'Copy prompt'; }, 3000);
+  });
+
+  // Let the editor reveal instructions inside a closed disclosure.
+  for (const el of document.querySelectorAll('#install details [data-slop]')) {
+    const details = el.closest('details');
+    Slop.reveal(el.dataset.slop, () => {
+      const wasOpen = details.open;
+      details.open = true;
+      return () => { details.open = wasOpen; };
+    });
+  }
 
   // the note shows only once something is pasted: the editor can show it anyway, while it's edited
   Slop.reveal('try.note', () => {

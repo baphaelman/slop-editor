@@ -25,8 +25,20 @@ export const useSlop = () => useSyncExternalStore(subscribe, snapshot, snapshot)
 
 // a text as HTML, in a span (or `as`). React draws it; data-slop-ref lets the editor find it on the page. `vars` fill
 // in {name}s for this one text. As a p, li or dd, each paragraph after a blank line gets one of its own
-export function SlopText({ path, as = 'span', vars, ...props }) {
+export function SlopText({ path, as = 'span', vars, editable = false, ...props }) {
     useSlop();
+    if (editable) {
+        // React owns the host, but only Slop fills its contents. React must not
+        // replace the text nodes after the editor restores the selection.
+        const local = vars == null ? undefined : JSON.stringify(vars);
+        const { children, dangerouslySetInnerHTML, ...hostProps } = props;
+        return createElement(as, {
+            ...hostProps,
+            key: JSON.stringify([path, local]),
+            'data-slop': path,
+            'data-slop-vars': local,
+        });
+    }
     const ref = { 'data-slop-ref': path };
     if (!['p', 'li', 'dd'].includes(as)) return createElement(as, { ...props, ...ref, dangerouslySetInnerHTML: { __html: slop.html(path, vars) } });
     const parts = slop.paragraphs(path, vars);

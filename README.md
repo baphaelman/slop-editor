@@ -12,16 +12,41 @@ It's two files (`slop.js` and `slop.css`) with no dependencies and no build step
 
 ## Install
 
-**With Claude Code**, add the plugin, then ask for the slop editor on a page:
+Use Slop Editor on your own or with any coding agent that can run terminal commands. Both use [Node.js](https://nodejs.org/) 18+ and npm. No account or plugin required.
+
+**With an agent**, tell it which HTML page to edit and paste this prompt.
+
+> Add Slop Editor to my HTML page with `npx slop-editor install --auto`. Keep the wording intact, tell me what it skipped, and open the page with `npx slop-editor edit`.
+
+**On your own**, replace `page.html` with your file and run both commands in its folder.
+
+```sh
+npx slop-editor install --auto page.html
+npx slop-editor edit page.html
+```
+
+The first command moves static text into the page’s authorship record and marks it as AI text. Add `--author me` only if you wrote all of it. The second opens the editor in your browser. **Save** writes your changes back to the file.
+
+For a blank draft, run `npx slop-editor md notes.html`. For React on Vite, see [In a React app](#in-a-react-app).
+
+### Optional agent setup
+
+For repeated use, install the [skill](https://github.com/baphaelman/slop-editor/blob/main/skills/slop-editor/SKILL.md) in your project. It teaches agents such as Codex, Cursor and Gemini CLI how to preserve authorship when they edit your page.
+
+```sh
+npx skills add baphaelman/slop-editor --skill slop-editor
+```
+
+If your agent doesn’t load skills, give it the [rules for agents](#rules-for-agents) directly.
+
+**Claude Code** also has an optional plugin. It bundles the skill and the editor, and flags pending category requests and outdated copies when a session starts.
 
 ```
 /plugin marketplace add baphaelman/slop-editor
 /plugin install slop-editor@slop-editor
 ```
 
-The agent moves the page's words into the text block for you. That's the tedious part. The CLI does the bulk of it too, with `--auto` below.
-
-**Without it**, use the command line (Node 18+):
+### Command reference
 
 ```sh
 npx slop-editor install page.html  # inline slop.css and slop.js, add the text block
@@ -66,7 +91,7 @@ A **text** is a plain string (AI) or a list mixing strings (AI), `{"me": "..."}`
 
 Slop is only ever the AI's words. Other categories are other people's.
 
-**Categories an agent finds.** A category can say whose words it means (`"about"`), and ask an agent to find them in the page's existing text (`"find": true`). In the editor, a new category asks **Whose words are …?**, with **Ask an agent to find them**; select any category to edit its description. Built-ins have one too, and an agent can be asked to find facts and quotes (`data`), never your words or what you approved. The next agent that works on the project is told at the start of its session (with the Claude Code plugin; `npx slop-editor pending` lists them too, and **Copy a prompt** hands one to any agent now). It marks the words (never changing them), records what it changed in `"found": {"on": "2026-11-25", "before": {"<path>": <old value>}}`, and removes `"find"`. The editor then shows **An agent marked 12 texts as Bob · Keep · Undo**. An agent never puts a category on its own words: only on words that came from that person or source (a quote, a paste, a dictation), as `about` describes.
+**Categories an agent finds.** A category can say whose words it means (`"about"`), and ask an agent to find them in the page's existing text (`"find": true`). In the editor, a new category asks **Whose words are …?**, with **Ask an agent to find them**; select any category to edit its description. Built-ins have one too, and an agent can be asked to find facts and quotes (`data`), never your words or what you approved. Use **Copy a prompt** to hand one to any agent, or run `npx slop-editor pending` to list them all. The optional Claude Code plugin also reports them at session start. It marks the words (never changing them), records what it changed in `"found": {"on": "2026-11-25", "before": {"<path>": <old value>}}`, and removes `"find"`. The editor then shows **An agent marked 12 texts as Bob · Keep · Undo**. An agent never puts a category on its own words: only on words that came from that person or source (a quote, a paste, a dictation), as `about` describes.
 
 ```json
 "bob": { "label": "Bob", "about": "My co-author: the methods section, and quotes from his thesis", "find": true }
@@ -163,6 +188,8 @@ import Slop, { SlopText, SlopMeter, slopAttrs, slopList, useSlop } from 'slop-ed
 
 `useSlop()` makes any component render again after an edit; `SlopText` already does. Call it in a component that uses `slopAttrs` or `Slop.words`.
 
+`<SlopText editable path="intro.p1" as="p" />` also lets you type directly on the page when the editor is open. Use a native element for `as`; Slop owns that element's contents, so don't pass children, `dangerouslySetInnerHTML`, or render a second copy into the same element. React still owns the element itself and can redraw the rest of the app. Without `editable`, `SlopText` continues to render through React and is editable from the panel.
+
 ## The editor
 
 `slop-editor edit page.html` serves the page's folder on 127.0.0.1 and opens the page with the editor on: every text can be typed into where it is, and a bar in the corner has Save, Colors and **Panel**. Published, the page shows no sign of the editor. `Slop.start({edit: 'local'})` gives every visitor an editor that saves in their browser instead (the demo page uses it). When the page's author publishes a new version, a visitor's saved edits carry over: the author's changes win, text by text, and the visitor's stay everywhere else. They're kept under the page's path; on a host that gives each version an address of its own, name the page instead: `Slop.start({edit: 'local', key: 'my-page'})`. To keep them somewhere other than this browser (a host's store, so they follow the visitor to other devices), pass `store: {get, set, drop}`.
@@ -173,7 +200,8 @@ import Slop, { SlopText, SlopMeter, slopAttrs, slopList, useSlop } from 'slop-ed
 - At the top: every category with its share of the page, the biggest first (as in the meters' legends). Click a category's dot for its color picker, laid out like the browser's (a rectangle of shades; the eyedropper, the color and a hue bar; RGB, HEX or HSL numbers). Its eyedropper, or dragging the dot onto any color on the page, takes a color from the page: the point is a ring, and a magnifier beside it (not over it, so you can see where you are) shows the page around the point three times bigger, rimmed in the color, joined to the ring by a line (Escape drops it). **Revert colors** puts every category back to its default. Rename a category by editing its name. **+ Category** adds one; × deletes it (its words become AI-generated).
 - Focus a text and a row of categories appears under it: **Mark all as** (or **Mark selection as**, as soon as you start selecting) gives the text, or just the selection, to a category. The words stay selected, to give them to another. Its **+** makes a new category there: a name, whose words it means, and **Add and mark** gives it the selection.
 - Words copied (or cut) from a text, in its box or on the page, keep their authors when pasted into a text: AI words stay AI, approved stay approved. Copied on the page, their bold, italics, code and links come too (pasted elsewhere, they're the words as they read). Words pasted from anywhere else are yours, as if typed.
-- In a list, a **+** under the text you're on adds an empty paragraph after it; pointing at the + draws a line on the page where it would go. The trash can before its slop switch outlines the text on the page in dashed red; a text with words takes a second click (it asks **Remove?**), and stays red until then. A removed text stays in **All** as a row with **Restore** until the next save. New texts get new keys (`p7` between `p2` and `p3` is still called Paragraph 3 in the editor), so a key never moves to other words.
+- On the page, **+ Paragraph** adds a paragraph below the current one and puts the caret there. The trash button removes the current paragraph in one click. In a fixed field, it clears the words and leaves the field in place. **Undo** or ⌘Z brings the words and their authors back. In a Markdown document, removing a heading leaves its section intact. Tables and lists keep their own row and item controls. **Revert doc** restores the entire Markdown document to its last save. Press ⌘J to focus the page actions, Tab to move between them, Enter to act and Escape to return to the text.
+- In the panel, in a list, a **+** under the text you're on adds an empty paragraph after it; pointing at the + draws a line on the page where it would go. The trash can before its slop switch outlines the text on the page in dashed red; a text with words takes a second click (it asks **Remove?**), and stays red until then. A removed text stays in **All** as a row with **Restore** until the next save. New texts get new keys (`p7` between `p2` and `p3` is still called Paragraph 3 in the editor), so a key never moves to other words.
 - While the editor is open, every text on the page can be typed into where it is: click it and type. Your letters are yours, as in a text box, and the caret is your color; bold, links and `{name}` values stay as they are (a `{name}` is deleted whole), and what you type is plain words: `**` is two asterisks. For markup, use the shortcuts below, or type it in the text's box in the panel. Enter breaks the line, as in the text's box, and Enter twice (a blank line) starts a paragraph, at a paragraph's start one before it; Backspace at a paragraph's start joins it to the one before (in a `<p>`, `<li>` or `<dd>`, and in `data-slop-md`, where `## ` and a space at a paragraph's start make it a heading). A row over the focused text has its slop switch, **Mark as** and **+**. Over a heading (`<h1>`–`<h6>`), the switch covers its whole section: the heading and every text after it, up to the next heading as big or bigger, in the heading's group. The panel scrolls to the text's box, which follows along; in a box taller than the panel (a markdown text), to the line you clicked. Clicking in a box scrolls the page to the text, or, in a text taller than the screen, to the place clicked. Alt text, tooltips, texts inside a button and texts the page builds itself are edited in the panel; clicking one there jumps to its box. Focus a text in the editor to find it on the page.
 - **Markdown** in the bar (or ⌘/ while you type on the page) shows every text on the page as it's written: `**`, links' addresses, `{name}`s, headings' and list items' marks, and a markdown text as one text in monospace, its table as pipes. The marks are dimmed and the words keep their colors. You type into it as into the text's box: `*` is a mark, Enter a line break, and a column is added by typing it. ⌘B, ⌘I, ⌘E and ⌘K still work, and words copied there keep their authors. Switch it off to see the page as it reads again; the caret stays where it was.
 - The editor starts as the bar. **Panel** opens the full panel, and the icon left of **Colors** shrinks it back. The editor remembers which you used last. Drag the bar by its title to move it; held against the left or right edge of the window, it stands on end there. Double-click its title to put it back in the corner. On a phone it stays along the bottom.
@@ -188,7 +216,8 @@ import Slop, { SlopText, SlopMeter, slopAttrs, slopList, useSlop } from 'slop-ed
 Agents repeat things: a heading that's also in the nav, a tagline in the hero and the footer. When several texts have the same words, the editor treats them as copies of one text:
 
 - Each copy keeps its own authorship. A copy is slop until it's approved, even if it repeats your words.
-- Each copy has a **2×** badge. In **All**, a copy's switch changes that copy only, and says so: "Only this copy changed. 1 other copy didn't. Change it too".
+- On the page, the toolbar shows how many copies match. Edit one and choose **Update 1 more** (or the number shown) to apply the new wording to copies that still have the old words. A switch that covers just one copy also lets you apply the approval change to the others.
+- In the panel, each copy has a **2×** badge. In **All**, a copy's switch changes that copy only, and says so: "Only this copy changed. 1 other copy didn't. Change it too".
 - The **Repeats** tab has one card per repeated text. Its switch and its text change every copy, and it lists where each copy is.
 - Edit one copy on its own and the editor offers to change the others too.
 
@@ -214,7 +243,7 @@ The colors apply inside `.slop-on` (on `<html>` while the page's switch is on, o
 
 ## Rules for agents
 
-The full rules are in [skills/slop-editor/SKILL.md](skills/slop-editor/SKILL.md), which the Claude Code plugin loads. In short:
+Any agent can read the [full instructions](https://github.com/baphaelman/slop-editor/blob/main/skills/slop-editor/SKILL.md). The main rules are below.
 
 - Write everything as AI text to start. Only what the user dictates word for word goes in as `{"me": ...}`.
 - Other people's words go in their category (`{"data": ...}` for quotes, or one of the page's own).

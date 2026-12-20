@@ -18,8 +18,9 @@ For contributors and their agents. [README.md](README.md) is the reference for p
 | `playground.html` | One empty `data-slop-md` text (`page.body`) in a box that fills the window, for typing or pasting markdown and having an agent write in it under `slop-editor edit`. Its bar has the meter, **Copy markdown** and **How it works** (the note about `slop-editor edit` only on this machine: `.here`). It links the files, and works on a site with `edit: 'local'` as it is, once the links point where the site serves them. |
 | `landing.html` | A landing page that's one `data-slop-md` text, for pasting a page in and shaping it with markdown on the page. It links the files too. |
 | `test.mjs` | Unit tests of the format. |
-| `browser-test.mjs` | A smoke test of the editor in headless Chrome, on a fixture page of its own (not the demo). |
-| `skills/slop-editor/SKILL.md`, `.claude-plugin/` | The Claude Code plugin: one skill, the plugin and marketplace manifests, and an icon. |
+| `browser-test.mjs` | A smoke test of the editor in headless Chrome, on fixture pages and the demo. |
+| `skills/slop-editor/SKILL.md` | Instructions for coding agents. The standalone skill uses the npm CLI. The Claude Code plugin can run its bundled CLI. |
+| `.claude-plugin/` | Optional Claude Code plugin and marketplace manifests and an icon. |
 
 ## Words
 
@@ -118,6 +119,7 @@ Keep these unless the maintainer changes them.
 
     Don't move them into the library.
 13. **An agent never puts a category on its own words.** A category goes only on words that came from that person or source (a quote, a paste, a dictation), as its `about` says. Whether agents may use a category going forward is read from its `about`, never a switch: a switch would let AI text count as someone's, and the meter would lie.
+14. **Text is edited where it is.** With the editor open, the page looks exactly as normal and every text is clicked and typed into in place, like Figma; the panel is extra controls, not the way in. New editing features work on the page first (per-text controls go in the floating row over the focused text) and never sit behind a mode switch. (Since 0.6.0: a first prototype put in-place typing behind a header button, and the maintainer called it broken.)
 
 ## Where this could go (not built)
 

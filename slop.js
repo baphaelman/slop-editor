@@ -1562,6 +1562,7 @@ const Slop = (() => {
                 const b = el('button', 'sp-link', esc(a.label));
                 b.type = 'button';
                 b.addEventListener('pointerdown', (e) => e.preventDefault()); // the caret stays where it is
+                if (a.label === 'Undo' || a.label === 'Redo') b.classList.add('sp-history');
                 b.addEventListener('click', a.run);
                 statusEl.append(' · ', b);
             });
@@ -2426,9 +2427,8 @@ const Slop = (() => {
                 withUndo(`Reverted "${all ? all.words : where(path)}"`, () => paths().forEach((p) => { if (savedAt(p) !== undefined) set(p, savedAt(p)); }));
                 render();
             });
-            const group = keys.slice(0, -1).join('.');
-            const listItem = !all && group && listed().has(group) && isParagraph(keys.at(-1));
-            if (listItem) {
+            const group = !all && listGroup(path);
+            if (group) {
                 wrap.insert = plusRow(path, group);
                 wrap.append(wrap.insert);
             }
@@ -2451,7 +2451,7 @@ const Slop = (() => {
                 });
             } });
             row.before(ctl.pie);
-            if (listItem) row.append(removeButton(path, wrap));
+            if (group) row.append(removeButton(path, wrap));
             row.append(ctl);
             // the stretch a keystroke or a paste replaces: the selection, or nothing at the caret
             input.addEventListener('beforeinput', (e) => {
@@ -2714,6 +2714,7 @@ const Slop = (() => {
                 go.title = breakdown(m, cats);
             });
             const live = repeats(all);
+            paintActions(live);
             const hidden = new Map(all.map(([p]) => [p, attrOf(p)]).filter(([, a]) => a));
             const tabs = { all: all.length, slop: all.filter(([p]) => hasSlop(p)).length, repeats: live.length, hidden: hidden.size };
             aside.querySelectorAll('.sp-tabs button').forEach((b) => {
@@ -2943,6 +2944,147 @@ const Slop = (() => {
         const float = el('div', 'slop-float slop-on');
         float.hidden = true;
         document.body.append(float);
+        // Page actions use the focused paragraph, even when the approval switch covers a section.
+        const actions = el('div', 'sp-actions');
+        function action(name, label, html, run) {
+            const b = el('button', 'sp-page-' + name, html);
+            b.type = 'button';
+            b.title = label;
+            b.setAttribute('aria-label', label);
+            b.addEventListener('pointerdown', (e) => e.preventDefault());
+            b.addEventListener('click', run);
+            actions.append(b);
+            return b;
+        }
+        let actionSelection = null;
+        actions.addEventListener('keydown', (e) => {
+            if (e.key !== 'Escape' || !liveEl) return;
+            e.preventDefault();
+            const { path, owner } = spot(liveEl);
+            putBack({ path, owner, where: 'page', sel: actionSelection });
+        });
+        let pageCopies = null;
+        const add = action('add', 'Add paragraph below', '+ Paragraph', () => paragraphAction(true));
+        const drop = action('drop', 'Remove paragraph', TRASH, () => paragraphAction(false));
+        const back = action('back', 'Revert text to last save', 'Revert', () => {
+            const { path, owner } = spot(liveEl);
+            if (savedAt(path) === undefined) return;
+            withUndo('Reverted text', () => set(path, savedAt(path)), { path, owner, where: 'page' });
+            render();
+        });
+        const copiesBtn = action('copies', 'Update other copies', '', () => {
+            const { path, owner } = spot(liveEl);
+            const ps = unchangedCopies(path);
+            if (!ps.length) return;
+            const next = plain(get(path));
+            const approval = pageCopies.approval;
+            withUndo('Updated copies', () => ps.forEach((p) => {
+                const value = approval === undefined ? applyEdit(get(p), next) : get(p);
+                set(p, approval === undefined ? value : approval ? unslop(value) : reslop(value));
+            }), { path, owner, where: 'page', sel: selOf(liveEl).slice(0, 2) });
+            pageCopies = null;
+            render();
+        });
+        function unchangedCopies(path) {
+            if (pageCopies?.path !== path) return [];
+            return pageCopies.others.filter((p) => valueAt(text, p) !== undefined && wordsOf(get(p)) === pageCopies.words);
+        }
+        function paintActions(groups) {
+            if (!liveEl || float.hidden || !liveEl.isConnected) return;
+            const owner = ownerOf.get(liveEl) ?? liveEl;
+            const path = owner.dataset.slop;
+            if (valueAt(text, path) === undefined) return;
+            const same = groups.find((g) => g.paths.includes(path));
+            if (same && (!unchangedCopies(path).length || same.words === pageCopies.words)) {
+                if (pageCopies?.path !== path || pageCopies.words !== same.words) pageCopies = { path, words: same.words };
+                pageCopies.others = same.paths.filter((p) => p !== path);
+            }
+            if (pageCopies?.approval !== undefined && pageCopies.approvedValue !== get(path)) pageCopies.approval = undefined;
+            const n = unchangedCopies(path).length;
+            const changed = n && wordsOf(get(path)) !== pageCopies.words;
+            copiesBtn.hidden = !n;
+            copiesBtn.disabled = !changed && pageCopies?.approval === undefined;
+            const verb = pageCopies?.approval === undefined ? 'Update' : pageCopies.approval ? 'Approve' : 'Unapprove';
+            copiesBtn.textContent = copiesBtn.disabled ? (n + 1) + ' copies' : verb + ' ' + n + ' more';
+            copiesBtn.title = copiesBtn.disabled ? 'Edit here first to update the other copies' : 'Apply this edit to the other copies';
+            copiesBtn.setAttribute('aria-label', copiesBtn.textContent + ' · ' + copiesBtn.title);
+            back.disabled = savedAt(path) === undefined || !differs(path);
+            back.textContent = owner.hasAttribute('data-slop-md') ? 'Revert doc' : 'Revert';
+            back.title = owner.hasAttribute('data-slop-md') ? 'Revert the entire document to its last save' : 'Revert this text to its last save';
+            back.setAttribute('aria-label', back.title);
+            const group = listGroup(path);
+            const md = owner.hasAttribute('data-slop-md');
+            const split = SPLITS.test(owner.tagName);
+            add.hidden = !group && !md && !split;
+            const fixed = !md && !group && shownIn(owner).length === 1;
+            drop.title = fixed ? 'Clear text' : 'Remove paragraph';
+            drop.setAttribute('aria-label', drop.title);
+            drop.disabled = !plain(get(path)) && !group;
+            if (md) paintBlockAction(liveEl.tagName);
+        }
+        // A table or list is one Markdown block. Never let a paragraph button erase all its rows.
+        function paintBlockAction(tag) {
+            const complex = /^(TABLE|UL|OL)$/.test(tag);
+            drop.disabled = complex || !plain(get(hostOf(liveEl).dataset.slop));
+            drop.title = complex ? 'Select the rows or items to delete' : /^H[1-6]$/.test(tag) ? 'Remove heading' : 'Remove paragraph';
+            drop.setAttribute('aria-label', drop.title);
+        }
+        function listGroup(path) {
+            const keys = keysOf(path);
+            const group = keys.slice(0, -1).join('.');
+            return isParagraph(keys.at(-1)) && listed().has(group) ? group : null;
+        }
+        function paragraphAction(adding) {
+            const sp = spot(liveEl);
+            if (!sp) return;
+            const { path, owner, value } = sp;
+            const group = listGroup(path);
+            const md = owner.hasAttribute('data-slop-md');
+            const blocks = md ? blocksOf(value, true) : sp.spans.map(([at, e]) => ({ at, e }));
+            const cursor = md && asWritten() ? (actions.contains(document.activeElement) && actionSelection || selOf(liveEl))[0] : null;
+            const j = cursor === null ? sp.j : Math.max(0, blocks.findLastIndex((b) => b.at <= cursor));
+            const b = blocks[j];
+            if (!adding && /^(TABLE|UL|OL)$/.test(b.tag)) return;
+            const next = blocks[j + 1];
+            const prev = blocks[j - 1];
+            const at = { path, owner, where: 'page', sel: [b.at, b.at] };
+            let target = path;
+            let pos = 0;
+            let change;
+            if (group && !md && (adding ? !next : !prev && !next)) {
+                const key = keysOf(path).at(-1);
+                if (adding) {
+                    const fresh = freshKey(group);
+                    target = group + '.' + fresh;
+                    change = () => insert(group, key, fresh, '');
+                } else {
+                    const keys = textKeys(nodeAt(text, group)).filter(isParagraph);
+                    const i = keys.indexOf(key);
+                    target = group + '.' + (keys[i + 1] ?? keys[i - 1]);
+                    change = () => remove(path);
+                    hideFloat();
+                }
+            } else {
+                // A heading may have just one newline on either side. Keep its neighbours separate.
+                const s = adding ? b.e : prev?.e ?? 0;
+                const e = next?.at ?? b.e;
+                const newline = fromChars('\n\n', ['me', 'me']);
+                // Keep existing blank lines with their authors, including spaces between line breaks.
+                const gap = next && next.at - b.e >= 2 ? slice(value, b.e, next.at)
+                    : prev && b.at - prev.e >= 2 ? slice(value, prev.e, b.at) : newline;
+                const part = adding ? (next ? splice(gap, 0, 0, newline) : newline) : prev && next ? gap : '';
+                change = () => set(path, splice(value, s, e, part));
+                pos = s + (adding ? 2 : plain(part).length);
+            }
+            const what = adding ? 'Added' : !md && !group && blocks.length === 1 ? 'Cleared' : 'Removed';
+            if (!track(change, { what, at })) return;
+            fill();
+            liven();
+            touched();
+            render();
+            if (valueAt(text, target) !== undefined) putBack({ path: target, where: 'page', sel: [pos, pos] });
+            note(what, false);
+        }
         // a data-slop-md text is typed into as one box: the element takes the typing, and the block the caret is in stands
         // for it wherever a paragraph's element would
         const canLive = (x) => !x.closest('.slop-panel, .slop-float, button, select, label, [data-slop-ref]') && (x.dataset.slop || (x.dataset.slopMore && !isMd(ownerOf.get(x) ?? x)));
@@ -3696,6 +3838,7 @@ const Slop = (() => {
             if (!sp || float.hidden) { blockEl.remove(); here = null; return; }
             if (!blockEl.isConnected) floatCtl?.isConnected ? floatCtl.after(blockEl) : float.prepend(blockEl);
             const b = blocksOf(sp.value, true)[sp.j];
+            if (liveEl?.isConnected && hostOf(liveEl) === host) paintBlockAction(b.tag);
             if (a === host) {
                 // in a table, the cell the caret is in: the row's switch covers it, and the row sits over it
                 const c = cellAt(sp, selIn(x)?.[0] ?? 0);
@@ -4173,6 +4316,12 @@ const Slop = (() => {
         document.addEventListener('keydown', (e) => {
             const x = liveOf(e.target);
             if (!x) return;
+            if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'j') {
+                e.preventDefault();
+                actionSelection = selOf(x).slice(0, 2);
+                actions.querySelector('button:not([hidden]):enabled')?.focus({ preventScroll: true });
+                return;
+            }
             if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); e.stopPropagation(); step(!e.shiftKey); return; }
             const style = { b: 'b', i: 'i', e: 'code' }[e.key.toLowerCase()];
             // a key that moves the caret or changes the words otherwise: what ⌘B was for, with a caret, is off
@@ -4253,6 +4402,8 @@ const Slop = (() => {
             if (!x || x === liveEl) return;
             liveEl = x;
             const sp = spot(x);
+            actionSelection = null;
+            if (pageCopies?.path !== sp?.path) pageCopies = null;
             if (!sp) return;
             document.querySelectorAll('.slop-focus, .slop-copy').forEach((y) => y.classList.remove('slop-focus', 'slop-copy'));
             elementsOf(sp.path).forEach((y) => y.classList.add('slop-focus'));
@@ -4275,10 +4426,17 @@ const Slop = (() => {
                 at: () => (document.activeElement === owner && liveEl ? { path, where: 'page', owner, sel: selOf(liveEl).slice(0, 2) } : null),
             }) : control(paths, () => `"${where(path)}"${under() ? ` and ${count(under(), 'text')} under it` : ''}`, {
                 id: `${rankOf(owner) ? 'section' : 'text'}:${path}`,
+                after: (approved) => {
+                    if (pageCopies?.path === path && !under() && wordsOf(get(path)) === pageCopies.words) {
+                        pageCopies.approval = approved;
+                        pageCopies.approvedValue = get(path);
+                        numbers();
+                    }
+                },
                 scope: rankOf(owner) ? () => `This heading and ${count(under(), 'text')} under it` : null,
             });
             floatCtl.prepend(floatCtl.pie);
-            float.append(floatCtl);
+            float.append(floatCtl, actions);
             float.hidden = false;
             if (isMd(owner)) { float.append(blockEl); paintBlocks(); }
             showAssign(float, x, [sp.path]);
@@ -4344,6 +4502,7 @@ const Slop = (() => {
         function hideFloat() {
             openMd(null);
             liveEl = null;
+            pageCopies = null;
             floatCtl = null;
             float.hidden = true;
             document.querySelectorAll('.slop-focus, .slop-copy').forEach((y) => y.classList.remove('slop-focus', 'slop-copy'));

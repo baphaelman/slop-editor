@@ -447,6 +447,18 @@ test('react: texts, attributes and meters', async () => {
     assert.deepEqual(R.SlopText({ path: 'a.b', as: 'p', vars: { n: 2 }, id: 'x' }), {
         type: 'p', props: { id: 'x', 'data-slop-ref': 'a.b', dangerouslySetInnerHTML: { __html: '<span class="slop-ai">Hi </span><span class="slop-data">2</span>' } },
     });
+    // In inline edit mode, React receives an empty host and never owns its text.
+    const inline = R.SlopText({ path: 'a.b', as: 'p', editable: true, vars: { n: 2 }, id: 'inline' });
+    assert.equal(inline.type, 'p');
+    assert.equal(inline.props.id, 'inline');
+    assert.equal(inline.props['data-slop'], 'a.b');
+    assert.equal(inline.props['data-slop-vars'], '{"n":2}');
+    assert.ok(!('data-slop-ref' in inline.props));
+    assert.ok(!('dangerouslySetInnerHTML' in inline.props));
+    assert.ok(!('children' in inline));
+    listeners[0]();
+    assert.equal(R.SlopText({ path: 'a.b', as: 'p', editable: true, vars: { n: 2 } }).props.key, inline.props.key);
+    assert.notEqual(R.SlopText({ path: 'a.b', as: 'p', editable: true, vars: { n: 3 } }).props.key, inline.props.key);
     // a paragraph after a blank line gets an element of its own; the id stays on the first
     const two = R.SlopText({ path: 'a.c', as: 'p', id: 'y', className: 'k' });
     assert.equal(two.type, 'Fragment');

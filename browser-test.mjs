@@ -1,4 +1,4 @@
-// node browser-test.mjs: a smoke test of the editor in headless Chrome, on a fixture page of its own (not the demo).
+// node browser-test.mjs: a smoke test of the editor in headless Chrome, on fixtures and the demo.
 // Needs playwright-core and a Chrome: `npm i && npx playwright install chromium-headless-shell`,
 // or point PLAYWRIGHT_CORE at a playwright-core folder and CHROME at a chrome(-headless-shell) binary.
 import { spawn } from 'node:child_process';
@@ -20,7 +20,7 @@ const FIXTURE = {
     deep: { far: 'Far down a panel that scrolls.' },
     list: { title: 'A list', p1: 'First item.', p2: ['Second, ', { me: 'all mine' }, '.'] },
 };
-const page = (text) => `<!doctype html><html><head><meta charset="utf-8"><title>Fixture</title>
+const page = (text) => `<!doctype html><html><head><meta charset="utf-8"><title>Fixture</title><link rel="icon" href="data:,">
 <link rel="stylesheet" href="slop.css"></head><body style="font: 16px Georgia; max-width: 600px; margin: 40px auto">
 <div data-slop-meter></div><nav><a href="#" data-slop="nav.how"></a></nav>
 <h1 data-slop="how.title"></h1><p data-slop="how.p1"></p><p data-slop="how.p2"></p><p id="note"></p>
@@ -69,7 +69,7 @@ const errors = [];
 async function open(url) {
     const p = await browser.newPage({ viewport: { width: 1280, height: 860 } });
     p.on('pageerror', (e) => errors.push(e.message));
-    p.on('console', (m) => { if (m.type() === 'warning' || (m.type() === 'error' && !/409/.test(m.text()))) errors.push(m.text()); });
+    p.on('console', (m) => { if (m.type() === 'warning' || (m.type() === 'error' && !/409/.test(m.text()))) errors.push(m.text() + " " + m.location().url); });
     await p.goto(url);
     return p;
 }
@@ -93,6 +93,24 @@ async function check(name, fn) {
 }
 
 try {
+    await check('the demo offers a standalone install and copies the agent prompt without a plugin', async () => {
+        const demo = await open(new URL('index.html#install', import.meta.url).href);
+        const install = demo.locator('#install');
+        assert.match(await install.innerText(), /npx slop-editor install --auto page.html/);
+        assert.equal(await install.locator('details[open]').count(), 0);
+        await demo.evaluate(() => Object.defineProperty(navigator, 'clipboard', {
+            configurable: true, value: { writeText: async (text) => { window.copied = text; } },
+        }));
+        await install.locator('#copy-prompt').click();
+        const prompt = await demo.evaluate(() => window.copied);
+        assert.match(prompt, /npx slop-editor install --auto/);
+        assert.match(prompt, /npx slop-editor edit/);
+        await demo.evaluate(() => Object.defineProperty(navigator, 'clipboard', { value: undefined }));
+        await install.locator('#copy-prompt').click();
+        assert.equal(await demo.evaluate(() => window.getSelection().toString()), prompt);
+        await demo.close();
+    });
+
     // ---------- the browser editor (file://), which saves in localStorage ----------
     const local = await fixture();
     let p = await open(`file://${local}#read`);
@@ -572,6 +590,74 @@ try {
     await p.close();
 
     // ---------- editing on the page ----------
+    p = await open(`file://${await fixture()}`);
+    await check('page actions add a list paragraph, remove it and restore authors with Undo', async () => {
+        await p.click('[data-slop="list.p1"]');
+        await p.keyboard.press('Meta+j');
+        assert.equal(await p.evaluate(() => document.activeElement.className), 'sp-page-add');
+        await p.keyboard.press('Enter');
+        assert.equal(await p.evaluate(() => document.activeElement.dataset.slop), 'list.p3');
+        await p.keyboard.type('New');
+        await p.click('.sp-page-drop');
+        assert.equal(await p.locator('[data-slop="list.p3"]').count(), 0);
+        await p.click('.sp-status button');
+        assert.equal(await p.textContent('[data-slop="list.p3"]'), 'New');
+        await p.click('[data-slop="list.p2"]');
+        await p.click('.sp-page-drop');
+        await p.keyboard.press('Meta+z');
+        assert.deepEqual(await get(p, 'list.p2'), FIXTURE.list.p2);
+    });
+    await check('fixed texts clear in place and Revert restores the saved text', async () => {
+        await p.click('[data-slop="how.title"]');
+        await p.click('.sp-page-drop');
+        assert.equal(await p.textContent('[data-slop="how.title"]'), '');
+        await p.click('.sp-page-back');
+        assert.equal(await get(p, 'how.title'), FIXTURE.how.title);
+    });
+    await check('other copies change only on request, in one undoable step', async () => {
+        await p.click('[data-slop="how.title"]');
+        assert.equal(await p.textContent('.sp-page-copies'), '2 copies');
+        await p.keyboard.press('Home');
+        await p.keyboard.type('New ');
+        assert.equal(await get(p, 'nav.how'), FIXTURE.nav.how);
+        await p.click('.sp-page-copies');
+        assert.deepEqual(await get(p, 'nav.how'), [{ me: 'New ' }, FIXTURE.nav.how]);
+        await p.keyboard.press('Meta+z');
+        assert.equal(await get(p, 'nav.how'), FIXTURE.nav.how);
+    });
+    await p.close();
+
+    p = await open(`file://${await fixture()}`);
+    await check('approval of another copy is explicit, and undo leaves the first approved', async () => {
+        await p.click('[data-slop="nav.how"]');
+        await p.click('.slop-float .sp-toggle');
+        assert.equal(await get(p, 'how.title'), FIXTURE.how.title);
+        await p.click('.sp-page-copies');
+        assert.deepEqual(await get(p, 'how.title'), [{ ok: FIXTURE.how.title }]);
+        await p.keyboard.press('Meta+z');
+        assert.deepEqual(await get(p, 'nav.how'), [{ ok: FIXTURE.nav.how }]);
+        assert.equal(await get(p, 'how.title'), FIXTURE.how.title);
+    });
+    await p.close();
+
+    const actionsDoc = await fixture();
+    await writeFile(actionsDoc, listsPage({ version: 1, doc: { body: ['# Title\n\n', { me: 'Keep' }, '\n\nLast'] } })
+        .replace(/<div id="auto">[\s\S]*?(?=<script)/, '<article id="doc" data-slop="doc.body" data-slop-md></article>\n'));
+    p = await open(`file://${actionsDoc}`);
+    await check('Markdown actions affect just the current block and keep neighbouring authors', async () => {
+        await p.click('#doc h1');
+        await p.click('.sp-page-drop');
+        assert.deepEqual(await get(p, 'doc.body'), [{ me: 'Keep' }, '\n\nLast']);
+        await p.click('.sp-page-add');
+        await p.keyboard.type('Inserted');
+        assert.equal(await p.textContent('#doc p:nth-child(2)'), 'Inserted');
+        await p.click('.sp-page-drop');
+        assert.equal(await p.textContent('#doc p:nth-child(2)'), 'Last');
+        await p.click('.sp-page-back');
+        assert.deepEqual(await get(p, 'doc.body'), ['# Title\n\n', { me: 'Keep' }, '\n\nLast']);
+    });
+    await p.close();
+
     p = await open(`file://${await fixture()}`);
     await check('on the page: the panel shrinks to a bar, and a text is typed into where it is', async () => {
         assert.ok(await p.$eval('.slop-panel', (x) => !x.hidden && x.classList.contains('sp-mini'))); // open, as a bar

@@ -365,7 +365,7 @@ html:not(.slop-editing) .slop-empty { display: none !important; }
 .slop-live [data-slop-v] { cursor: default; }
 .slop-live [contenteditable="true"]:empty { min-height: 1em; min-height: 1lh; }
 .slop-float {
-  position: fixed; z-index: 2147483000; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; max-width: min(720px, calc(100vw - 16px)); padding: 6px 8px;
+  position: fixed; z-index: 2147483000; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; max-width: min(1000px, calc(100vw - 16px)); padding: 6px 8px;
   border: 1px solid var(--_rule); border-radius: 12px; background: var(--_bg); box-shadow: var(--_shadow); box-sizing: border-box;
   font: 14px/1.4 var(--_font); color: var(--_ink); text-align: left; -webkit-font-smoothing: antialiased;
 }
@@ -395,4 +395,24 @@ html:not(.slop-editing) .slop-empty { display: none !important; }
   .sp-head { cursor: ns-resize; }
   .sp-edge:not([data-edge="n"]) { display: none; }
   .slop-panel.sp-mini { left: 8px !important; right: 8px !important; bottom: 8px !important; max-width: none; }
+}
+
+.slop-float .sp-actions { display: flex; align-items: center; gap: 4px; }
+.sp-actions button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+  padding: 0 7px; height: 24px; border: 1px solid var(--_rule); border-radius: 7px;
+  background: transparent; font: 600 12px/1 var(--_font); white-space: nowrap; cursor: pointer;
+}
+.sp-actions button[hidden] { display: none; }
+.sp-actions button:disabled { opacity: .48; cursor: default; }
+.sp-actions button:enabled:is(:hover, :focus-visible) { background: var(--_rule); }
+.sp-actions .sp-page-drop:enabled:is(:hover, :focus-visible) { color: #d0453a; }
+.sp-actions .sp-page-copies { min-width: 104px; }
+.slop-float:has(.sp-image) { max-width: min(720px, calc(100vw - 16px)); }
+/* Keep Undo reachable even when a long status is clipped in the compact bar. */
+.sp-mini:not(.sp-tall) .sp-status:has(.sp-history) { display: flex; gap: 4px; }
+.sp-mini:not(.sp-tall) .sp-history { flex: none; order: -1; }
+@media (max-width: 420px) {
+  .sp-mini .sp-status:has(.sp-history) { font-size: 0; }
+  .sp-actions { flex-wrap: wrap; }
 }
