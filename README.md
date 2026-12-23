@@ -124,6 +124,8 @@ In the page:
 
 Code can render texts itself with `Slop.html('intro.p1')` (HTML), `Slop.paragraphs('intro.p1')` (HTML, one string per paragraph) or `Slop.words('intro.p1')` (plain text). Put `data-slop-ref="intro.p1"` on the element that shows them (a button or link the page builds) and the editor can still find, highlight and scroll to it. Unlike `data-slop`, nothing fills it.
 
+With `edit: 'local'`, a page can offer its own way back: `Slop.reset()` puts the whole page back as published and drops the visitor's saved copy (⌘Z brings the edits back, unsaved), and `Slop.edited()` says whether anything differs from it. The demo's **Restore original** button uses both.
+
 **Lists.** Where the page shows a group's paragraphs (`p1`, `p2`, …) in one element, the editor can add and remove paragraphs there. That's found without marking when two or more of them are `data-slop` elements with the same parent, the same tag and the same other attributes (so `<p data-b="0">`, `<p data-b="1">` scroll steps aren't a list). Put `data-slop-list="off"` on the parent to opt out. Or say so:
 
 ```html
