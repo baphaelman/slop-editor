@@ -22,7 +22,7 @@
 const Slop = (() => {
     'use strict';
     // which release this is: package.json's version. `slop-editor outdated` reads it in pages that inline this file
-    const VERSION = '0.7.2';
+    const VERSION = '0.7.3';
 
     /* ---------- the format ---------- */
 
