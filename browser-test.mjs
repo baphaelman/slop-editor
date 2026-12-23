@@ -111,6 +111,41 @@ try {
         await demo.close();
     });
 
+    await check('the demo invites edits: they survive a reload once saved, and Restore original undoes them all, undoably', async () => {
+        const demo = await open(new URL('index.html', import.meta.url).href);
+        const invite = demo.locator('[data-slop="hero.invite"]');
+        const restore = demo.locator('#restore');
+        const was = await demo.evaluate(() => JSON.stringify(Slop.get('hero.invite')));
+        const words = await invite.innerText();
+        assert.ok(await restore.isDisabled());
+        const top = () => demo.$eval('.ctas', (x) => x.getBoundingClientRect().top + scrollY);
+        const at = await top();
+        await invite.click();
+        await demo.keyboard.press('End');
+        await demo.keyboard.type(' Mine');
+        await demo.waitForFunction(() => !document.getElementById('restore').disabled);
+        await demo.click('.sp-save');
+        await demo.reload();
+        await demo.waitForSelector('.slop-panel');
+        assert.match(await invite.innerText(), /Mine/);
+        assert.ok(await restore.isEnabled());
+        await restore.click();
+        await demo.waitForFunction(() => document.getElementById('restore').disabled);
+        assert.equal(await demo.evaluate(() => JSON.stringify(Slop.get('hero.invite'))), was);
+        assert.equal(await invite.innerText(), words);
+        assert.equal(await top(), at);
+        await demo.click('.sp-history'); // Undo: the edits are back, unsaved
+        await demo.waitForFunction(() => !document.getElementById('restore').disabled);
+        assert.match(await invite.innerText(), /Mine/);
+        assert.equal(await demo.textContent('.sp-save'), 'Save 1');
+        await restore.click();
+        await demo.waitForFunction(() => document.getElementById('restore').disabled);
+        await demo.reload();
+        await demo.waitForSelector('.slop-panel');
+        assert.equal(await invite.innerText(), words);
+        await demo.close();
+    });
+
     // ---------- the browser editor (file://), which saves in localStorage ----------
     const local = await fixture();
     let p = await open(`file://${local}#read`);

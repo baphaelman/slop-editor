@@ -4721,18 +4721,19 @@ const Slop = (() => {
             if (clash) clashStatus(); // until a save
             else status(unsaved() ? 'Not saved yet' : 'No changes since the last save', unsaved() ? 'dirty' : '');
         }
+        // the page as published, and this browser's copy gone. One step of the history, so ⌘Z brings the edits back
+        // (unsaved). Under `slop-editor edit`, the text as the page loaded, unsaved: the file changes only with a save
         function reset() {
-            copies().drop(LOCAL);
-            session.drop(DRAFT);
-            text = JSON.parse(original);
-            saved = JSON.parse(original);
-            undos.length = 0;
-            redos.length = 0;
-            noted = false;
+            if (mode === 'local') {
+                copies().drop(LOCAL);
+                saved = JSON.parse(original);
+            }
+            const did = withUndo('Back to the original', () => { text = { ...JSON.parse(original), version: text.version }; });
+            if (!did) { touched(); savedStatus(); return; }
             applyColors();
-            changed();
+            fill();
+            liven();
             render();
-            savedStatus();
         }
         addEventListener('beforeunload', (e) => { if (busy || unsaved()) { e.preventDefault(); e.returnValue = ''; } });
         // a reload keeps what isn't saved, in this tab, still unsaved: a page in a frame (or a browser that skips the
@@ -4932,7 +4933,7 @@ const Slop = (() => {
         } catch { /* none */ }
         // the editor is open from the start: the page's words can be typed into, and the bar (or the panel) is there
         if (aside.hidden) open(true);
-        return { render: () => { if (!aside.hidden) render(); }, touched, open };
+        return { render: () => { if (!aside.hidden) render(); }, touched, open, reset };
     }
 
     // after the page changes the text itself (Slop.set, Slop.remove): refill the page, rebuild the editor and save
@@ -4943,6 +4944,12 @@ const Slop = (() => {
         ed?.render();
         ed?.touched();
     }
+    // for a page with a button of its own to undo every edit: is anything other than as published, and put it all back
+    function edited() {
+        const was = JSON.parse(original);
+        return [...new Set([...Object.keys(was), ...Object.keys(text)])].some((k) => k !== 'version' && JSON.stringify(was[k]) !== JSON.stringify(text[k]));
+    }
+    const reset = () => ed?.reset();
     function remove(path) {
         const keys = keysOf(path);
         let node = text;
@@ -4987,5 +4994,5 @@ const Slop = (() => {
         fetch('/__slop').then((res) => (res.ok ? res.text() : '')).then((s) => { if (s === 'slop-editor') ed = editor('file'); else local(); }).catch(local);
     }
 
-    return { ...core, get, set, remove, entries, categories, html, words, paragraphs, fill, refresh, onChange, reveal, meter, start, get text() { return text; } };
+    return { ...core, get, set, remove, edited, reset, entries, categories, html, words, paragraphs, fill, refresh, onChange, reveal, meter, start, get text() { return text; } };
 })();

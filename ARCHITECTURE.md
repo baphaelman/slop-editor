@@ -115,7 +115,8 @@ Keep these unless the maintainer changes them.
 11. **No dependencies in the page, and no build.** `slop.js` and `slop.css` work in any page with nothing else, and the CLI uses Node's built-ins. The one dependency is `@babel/parser`, which `jsx.mjs` uses to read a React file for `install --auto`, and nothing loads it otherwise. (The user lifted "no dependencies" on 2026-11-24 so the React and Vite support could ship in this one package rather than a second.) Babel 7, not 8: 8 needs Node 22, and this package supports 18.
 12. **The demo page has exceptions that stay in `index.html`:**
     - the Slop-o-meter has its own band at the top, with a 56px pie;
-    - the "Try it" note colors each category's share in that category's color (so those labels are in code), with a 44px pie beside it.
+    - the "Try it" note colors each category's share in that category's color (so those labels are in code), with a 44px pie beside it;
+    - the box under the intro invites readers to edit the page, with a **Restore original** button (`Slop.reset`, disabled until `Slop.edited()`).
 
     Don't move them into the library.
 13. **An agent never puts a category on its own words.** A category goes only on words that came from that person or source (a quote, a paste, a dictation), as its `about` says. Whether agents may use a category going forward is read from its `about`, never a switch: a switch would let AI text count as someone's, and the meter would lie.
