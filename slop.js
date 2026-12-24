@@ -17,12 +17,16 @@
    element with data-slop-list="group" shows each text in that group in a copy of its first child, and the editor can
    add and remove texts there (data-slop-list-ref: the page draws them itself). A group's paragraphs in alike elements
    with one parent are a list without marking (data-slop-list="off" on the parent: not one).
+   Another language is a block of its own, "slop-text-fr", with the same paths. Its "_from" holds what each text was
+   translated from (`sign` of the words), so the editor can tell when those changed. An element with data-slop-lang
+   becomes the switch between them.
+
    An element with data-slop-meter becomes the Slop-o-meter switch. Under `slop-editor edit`, the page also gets the
    editor, which saves back into the file; with Slop.start({edit: 'local'}) it gets one that saves in the browser. */
 const Slop = (() => {
     'use strict';
     // which release this is: package.json's version. `slop-editor outdated` reads it in pages that inline this file
-    const VERSION = '0.7.3';
+    const VERSION = '0.8.0';
 
     /* ---------- the format ---------- */
 
@@ -553,7 +557,8 @@ const Slop = (() => {
     // Markdown view, where every text on the page shows its markup and is typed into as it's written
     const live = { on: false, source: false };
     // where the browser editor keeps this page's copy: its path, or the page's own name for it (Slop.start({key}))
-    const pageKey = () => config.key ?? location.pathname;
+    // (a translation's copy is its own)
+    const pageKey = () => `${config.key ?? location.pathname}${translated() ? `:${lang}` : ''}`;
     const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]);
     const stripTags = (h) => h.replace(/<[^>]*>/g, '').replace(/&nbsp;/g, ' ').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&');
     // the class a category's words render with
@@ -725,6 +730,17 @@ const Slop = (() => {
         });
         return [...byWords].filter(([, paths]) => paths.length > 1).map(([words, paths]) => ({ words, paths }));
     }
+
+    // a short stand-in for a text's words, whoever wrote them (FNV-1a): a translation keeps the one of the words it was
+    // made from, in its block's `_from`, and is out of date once theirs is another
+    function sign(value) {
+        let h = 0x811c9dc5;
+        for (const c of wordsOf(value ?? '')) h = Math.imul(h ^ c.codePointAt(0), 0x01000193) >>> 0;
+        return h.toString(36);
+    }
+    // is a block's text at `path` out of date with the text it translates? One that never said what it's from is; one
+    // the first language doesn't have can't be
+    const outOfDate = (block, path, value) => value !== undefined && block._from?.[path] !== sign(value);
 
     // a copy of the block saved in the browser, carried over to a page the author has changed since: text by text,
     // the copy's value stays where the page's is still the one the copy was based on, and the page's wins where the
@@ -907,7 +923,7 @@ const Slop = (() => {
         return out;
     }
 
-    const core = { version: VERSION, BUILTIN, plain, applyEdit, readOf, editRead, readSpan, restyle, excerpt, styledAround, paragraphSpans, blocksOf, cellsOf, itemsOf, linesIn, renumber, alignsOf, structureOf, slice, splice, reslop, unslop, assign, overlay, reattribute, runs, readable, render, makeup, share, percent, repeats, rebase, mergeLines, listsIn, wordsOf, paragraphsOf, vars };
+    const core = { version: VERSION, BUILTIN, plain, applyEdit, readOf, editRead, readSpan, restyle, excerpt, styledAround, paragraphSpans, blocksOf, cellsOf, itemsOf, linesIn, renumber, alignsOf, structureOf, slice, splice, reslop, unslop, assign, overlay, reattribute, runs, readable, render, makeup, share, percent, repeats, rebase, mergeLines, listsIn, wordsOf, paragraphsOf, sign, outOfDate, vars };
     if (typeof document === 'undefined') return core; // Node (the CLI and the tests) only needs the format
 
     /* ---------- the block ---------- */
@@ -918,7 +934,32 @@ const Slop = (() => {
     } catch (e) {
         console.error('slop: the slop-text block is missing or not valid JSON', e);
     }
-    const original = JSON.stringify(text);
+    // the page's other languages, each a whole block of its own: <script type="application/json" id="slop-text-fr">
+    let base = text; // the first language's block, which the others are translations of
+    const byLang = {}; // language → its block
+    document.querySelectorAll('script[type="application/json"][id^="slop-text-"]').forEach((x) => {
+        try { byLang[x.id.slice(10)] = JSON.parse(x.textContent); } catch (e) { console.error(`slop: the ${x.id} block is not valid JSON`, e); }
+    });
+    const others = Object.keys(byLang);
+    const htmlLang = document.documentElement.lang.split('-')[0].toLowerCase();
+    const baseLang = text._lang ?? (htmlLang && !others.includes(htmlLang) ? htmlLang : 'en');
+    byLang[baseLang] = text;
+    const LANG = 'slop-lang';
+    // which one this reader gets: the address's (?lang=fr), then the page's own when its <html lang> is one of the
+    // others (a French page at an address of its own), then the one they picked before, then the first of their
+    // browser's languages the page has. Read in that order, so French behind English gets English
+    function pickLang() {
+        if (!others.length) return baseLang;
+        let kept = null;
+        try { kept = localStorage.getItem(LANG); } catch { /* optional */ }
+        const mine = (navigator.languages ?? [navigator.language]).map((l) => String(l).split('-')[0].toLowerCase());
+        return [new URLSearchParams(location.search).get('lang'), others.includes(htmlLang) ? htmlLang : null, kept, ...mine].find((l) => l && Object.hasOwn(byLang, l)) ?? baseLang;
+    }
+    let lang = pickLang();
+    text = byLang[lang];
+    if (others.length) document.documentElement.lang = lang;
+    let original = JSON.stringify(text);
+    const translated = () => lang !== baseLang;
     const isText = (v) => typeof v === 'string' || Array.isArray(v);
     const isMeta = (key) => key === 'version' || key.startsWith('_');
     const keysOf = (path) => (Array.isArray(path) ? path : path.split('.'));
@@ -926,6 +967,7 @@ const Slop = (() => {
     function get(path) {
         let node = text;
         for (const key of keysOf(path)) node = node?.[key];
+        if (!isText(node) && translated()) node = nodeAt(base, path); // not translated yet: the first language's words
         if (!isText(node)) { console.warn(`slop: no text at ${dotted(path)}`); return ''; }
         return node;
     }
@@ -1203,10 +1245,22 @@ const Slop = (() => {
         listsIn(els.map((x) => ({ path: x.dataset.slop, parent: x.parentElement, tag: x.tagName, attrs: own(x) }))).forEach((box, g) => {
             if (taken.has(g) || box.dataset.slopList === 'off' || autos.has(box)) return;
             // the page's code shows one of them some other way: not a list of ours
-            const paths = textKeys(nodeAt(text, g)).filter(isParagraph).map((k) => `${g}.${k}`);
+            const paths = shownKeys(g).map((k) => `${g}.${k}`);
             if (paths.some((p) => rendered.has(p) || revealers.has(p) || elementsOf(p).some((x) => !x.dataset.slop && !x.dataset.slopMore))) return;
             autos.set(box, g);
         });
+    }
+    // the paragraphs a list shows: the group's, and in a translation, the first language's that it doesn't have yet
+    function shownKeys(group) {
+        const own = textKeys(nodeAt(text, group)).filter(isParagraph);
+        if (!translated()) return own;
+        const all = textKeys(nodeAt(base, group)).filter(isParagraph);
+        all.forEach((k, i) => {
+            if (own.includes(k)) return;
+            const after = all.slice(0, i).reverse().find((x) => own.includes(x));
+            own.splice(after === undefined ? 0 : own.indexOf(after) + 1, 0, k);
+        });
+        return own;
     }
     function fillList(box) {
         const at = listOf(box);
@@ -1219,7 +1273,7 @@ const Slop = (() => {
             ['id', 'data-slop', 'contenteditable'].forEach((a) => t.removeAttribute(a));
             templates.set(box, t);
         }
-        const paths = textKeys(nodeAt(text, at)).filter(isParagraph).map((k) => `${at}.${k}`);
+        const paths = shownKeys(at).map((k) => `${at}.${k}`);
         const have = new Map([...box.children].filter(ours).map((x) => [x.dataset.slop, x]));
         have.forEach((x, p) => { if (!paths.includes(p)) { spill(x, []); x.remove(); } });
         // a new one goes after the paragraph before it (and the paragraphs that one spilled into), or else before the
@@ -1263,6 +1317,8 @@ const Slop = (() => {
         if (n.matches('[data-slop-list]')) fillList(n);
         if (n.matches('[data-slop], [data-slop-attr]')) fillOne(n);
         fill(n);
+        if (n.matches('[data-slop-lang]')) buildLang(n);
+        n.querySelectorAll('[data-slop-lang]').forEach(buildLang);
         if (n.matches('[data-slop-meter]')) meter(n);
         n.querySelectorAll('[data-slop-meter]').forEach(meter);
     }
@@ -1347,7 +1403,9 @@ const Slop = (() => {
         });
         return `conic-gradient(${stops.join(', ')})`;
     }
-    const breakdown = (m, cats) => (m.letters ? cats.filter((c) => m.counts[c.id]).map((c) => `${c.label} ${percent(m.counts[c.id] / m.letters)}`).join(' · ') : 'No text');
+    // a share as the page's language writes it (97 % in French)
+    const pct = (f) => (translated() ? percent(f).replace(/\d+%/, (n) => new Intl.NumberFormat(lang, { style: 'percent' }).format(parseInt(n, 10) / 100)) : percent(f));
+    const breakdown = (m, cats) => (m.letters ? cats.filter((c) => m.counts[c.id]).map((c) => `${c.label} ${pct(m.counts[c.id] / m.letters)}`).join(' · ') : 'No text');
 
     /* ---------- colors follow the page: dark or light, whatever the system says ---------- */
 
@@ -1435,7 +1493,7 @@ const Slop = (() => {
             pie.setAttribute('aria-label', pie.title);
             // each category in its own color, with its share of the text
             legend.innerHTML = cats.filter((c) => m.counts[c.id]).sort((a, b) => m.counts[b.id] - m.counts[a.id])
-                .map((c) => `<span class="slop-key" tabindex="0" data-id="${esc(c.id)}" style="color:${swatch(c)}"><i style="background:${swatch(c)}"></i>${esc(c.label)}<b class="slop-pct">${percent(m.counts[c.id] / m.letters)}</b></span>`).join('');
+                .map((c) => `<span class="slop-key" tabindex="0" data-id="${esc(c.id)}" style="color:${swatch(c)}"><i style="background:${swatch(c)}"></i>${esc(c.label)}<b class="slop-pct">${pct(m.counts[c.id] / m.letters)}</b></span>`).join('');
         });
     }
     function buildMeter(el) {
@@ -1466,6 +1524,45 @@ const Slop = (() => {
         const m = built.get(el) ?? buildMeter(el);
         if (!meters.includes(m)) meters.push(m);
         paintMeters();
+    }
+
+    /* ---------- the language switch ---------- */
+
+    const nameOf = (l) => { try { const n = new Intl.DisplayNames(l, { type: 'language' }).of(l); return n[0].toUpperCase() + n.slice(1); } catch { return l; } };
+    const switches = [];
+    function paintLangs() {
+        switches.forEach((x) => x.querySelectorAll('button').forEach((b) => b.setAttribute('aria-pressed', String(b.lang === lang))));
+    }
+    // [data-slop-lang]: a button per language. Nothing on a page with one
+    function buildLang(x) {
+        if (!others.length || switches.includes(x)) return;
+        x.classList.add('slop-lang');
+        x.setAttribute('role', 'group');
+        x.innerHTML = [baseLang, ...others].map((l) => `<button type="button" lang="${esc(l)}" title="${esc(nameOf(l))}">${esc(l.toUpperCase())}</button>`).join('');
+        x.addEventListener('click', (e) => { const b = e.target.closest('button'); if (b) setLang(b.lang); });
+        switches.push(x);
+        paintLangs();
+    }
+    // the page in another language, remembered for this reader. Where the page says each language has an address
+    // (<link rel="alternate" hreflang="fr">), the address follows, so a copied link opens in the language it was copied in.
+    // While the editor is open, the page reloads instead: what isn't saved is kept as a draft, one for each language
+    function setLang(to) {
+        if (to === lang || !Object.hasOwn(byLang, to)) return;
+        if (ed) { ed.leave(to); return; }
+        lang = to;
+        text = byLang[to];
+        original = JSON.stringify(text);
+        store.set(LANG, to);
+        document.documentElement.lang = to;
+        const at = (l) => { const x = document.querySelector(`link[rel="alternate"][hreflang="${l}"]`); return x ? new URL(x.href).pathname : null; };
+        const url = new URL(location.href);
+        const known = Object.keys(byLang).some((l) => at(l) === url.pathname.replace(/(.)\/$/, '$1'));
+        if (at(to) && known) url.pathname = at(to);
+        url.searchParams.delete('lang');
+        if (/^http/.test(url.protocol) && url.href !== location.href) history.replaceState(history.state, '', url);
+        applyColors();
+        paintLangs();
+        changed();
     }
 
     /* ---------- the editor ---------- */
@@ -1522,6 +1619,7 @@ const Slop = (() => {
             <button type="button" class="sp-mode"></button>
             <button type="button" class="sp-colors" role="switch" title="Slop-o-meter: color the page's words by who wrote them. Only for you, while you edit"><span class="sp-switch" aria-hidden="true"></span>Colors</button>
             <button type="button" class="sp-colors sp-source" role="switch" aria-checked="false" aria-label="Markdown" title="Markdown: every text on the page as it's written, its markup and marks too, and typed into that way (⌘/)"><span class="sp-switch" aria-hidden="true"></span><span class="sp-long">Markdown</span><span class="sp-short">MD</span></button>
+            ${others.length ? `<span class="sp-lang" role="group" aria-label="Language">${[baseLang, ...others].map((l) => `<button type="button" lang="${esc(l)}" aria-pressed="${l === lang}" title="Edit the page in ${esc(nameOf(l))}">${esc(l.toUpperCase())}</button>`).join('')}</span>` : ''}
             <button type="button" class="sp-save" title="Save (⌘S)" disabled>Saved</button>
           </header>
           <div class="sp-cover">
@@ -1536,12 +1634,14 @@ const Slop = (() => {
             <button type="button" role="tab" data-tab="repeats">Repeats <span></span></button>
             <button type="button" role="tab" data-tab="slop">Slop left <span></span></button>
             <button type="button" role="tab" data-tab="all">All <span></span></button>
+            <button type="button" role="tab" data-tab="old" title="Translations whose original changed since" hidden>Outdated <span></span></button>
             <button type="button" role="tab" data-tab="hidden" title="Words the page has but doesn't show: alt text, tooltips, labels">Hidden <span></span></button>
           </div>
           <div class="sp-body" role="tabpanel"></div>
           ${['n', 's', 'e', 'w', 'ne', 'nw', 'se', 'sw'].map((e) => `<div class="sp-edge" data-edge="${e}" aria-hidden="true"></div>`).join('')}`);
         aside.hidden = true;
         aside.setAttribute('aria-label', 'Edit text');
+        aside.lang = 'en'; // the editor itself is in English, whatever the page is in
         document.body.append(aside);
         const $ = (sel) => aside.querySelector(sel);
         const body = $('.sp-body');
@@ -1550,6 +1650,7 @@ const Slop = (() => {
         const modeBtn = $('.sp-mode');
         editSwitch = $('.sp-colors');
         editSwitch.addEventListener('click', () => { editColors = !editColors; paintShow(); });
+        aside.querySelectorAll('.sp-lang button').forEach((b) => b.addEventListener('click', () => setLang(b.lang)));
         const sourceBtn = $('.sp-source');
         sourceBtn.addEventListener('pointerdown', (e) => e.preventDefault()); // the caret stays in the text it's in
         sourceBtn.addEventListener('click', () => setSource(!live.source));
@@ -2414,6 +2515,7 @@ const Slop = (() => {
                 + '<span class="sp-fend"><span class="sp-kind" hidden></span><button type="button" class="sp-unseen" hidden></button></span></div>'
                 + `<div class="sp-ink"><div class="sp-mirror" aria-hidden="true"></div><textarea id="${fid}" rows="1" spellcheck="true"></textarea></div>`
                 + '<p class="sp-hint" hidden></p>';
+            if (translated()) wrap.querySelector('.sp-flabel').after(fromNote(path));
             const row = wrap.querySelector('.sp-fend'); // the meter sits by the name; the rest at the end of the row
             const input = wrap.querySelector('textarea');
             input.value = plain(value);
@@ -2506,7 +2608,7 @@ const Slop = (() => {
         function groupView(key, paths) {
             const det = el('details', 'sp-group', `<summary><span class="sp-gname">${esc(groupTitle(key))}</span><span class="sp-gnote"></span></summary>`);
             det.dataset.group = key;
-            det.open = state.open.has(key) || state.tab === 'hidden'; // there are few, so all of them show
+            det.open = state.open.has(key) || state.tab === 'hidden' || state.tab === 'old'; // there are few, so all of them show
             const all = () => entries(text[key], [key]).map(([p]) => p);
             const ctl = control(all, `"${groupTitle(key)}"`, { id: `group:${key}` });
             det.querySelector('.sp-gname').after(ctl.pie);
@@ -2676,7 +2778,7 @@ const Slop = (() => {
                 });
             } else {
                 const tab = state.tab;
-                const keep = tab === 'slop' ? hasSlop : tab === 'hidden' ? attrOf : () => true;
+                const keep = tab === 'slop' ? hasSlop : tab === 'old' ? isOld : tab === 'hidden' ? attrOf : () => true;
                 if (tab === 'hidden') body.insertAdjacentHTML('beforeend', '<p class="sp-intro">Words the page has but doesn\'t show: alt text for when an image doesn\'t load, tooltips, labels for screen readers. Readers\' colors can\'t show them, so read them here.</p>');
                 let shown = 0;
                 groupKeys().forEach((key) => {
@@ -2686,6 +2788,7 @@ const Slop = (() => {
                     body.append(isText(text[key]) ? field(key) : groupView(key, paths));
                 });
                 if (tab === 'slop' && !shown) body.insertAdjacentHTML('beforeend', '<p class="sp-empty">No slop left. Every word here is yours, approved, or someone else\'s.</p>');
+                if (tab === 'old' && !shown) body.insertAdjacentHTML('beforeend', '<p class="sp-empty">Every translation is up to date.</p>');
                 if (tab === 'hidden' && !shown) body.insertAdjacentHTML('beforeend', '<p class="sp-empty">No hidden text on this page. Mark an element\'s with <code>data-slop-attr="alt:group.key"</code>.</p>');
             }
             aside.classList.add('sp-still'); // new switches appear as they are, without sliding there
@@ -2716,9 +2819,10 @@ const Slop = (() => {
             const live = repeats(all);
             paintActions(live);
             const hidden = new Map(all.map(([p]) => [p, attrOf(p)]).filter(([, a]) => a));
-            const tabs = { all: all.length, slop: all.filter(([p]) => hasSlop(p)).length, repeats: live.length, hidden: hidden.size };
+            const tabs = { all: all.length, slop: all.filter(([p]) => hasSlop(p)).length, repeats: live.length, hidden: hidden.size, old: all.filter(([p]) => isOld(p)).length };
             aside.querySelectorAll('.sp-tabs button').forEach((b) => {
                 b.querySelector('span').textContent = tabs[b.dataset.tab];
+                if (b.dataset.tab === 'old') b.hidden = !tabs.old && state.tab !== 'old';
                 if (b.dataset.tab === 'hidden') b.hidden = !hidden.size && state.tab !== 'hidden'; // only on pages that have some
             });
             body.querySelectorAll('.sp-field').forEach((f) => {
@@ -2731,6 +2835,7 @@ const Slop = (() => {
                 f.kind.title = kind ? `Not shown as words: the page's ${kind} attribute` : '';
             });
             paintSave();
+            paintNotes();
             body.querySelectorAll('.sp-field:not(.sp-set)').forEach((f) => {
                 const s = live.find((r) => r.paths.includes(f.dataset.path));
                 f.rep.hidden = !s;
@@ -4440,6 +4545,7 @@ const Slop = (() => {
             float.hidden = false;
             if (isMd(owner)) { float.append(blockEl); paintBlocks(); }
             showAssign(float, x, [sp.path]);
+            if (translated()) float.append(fromNote(sp.path));
             numbers();
             paintFloat();
         });
@@ -4554,6 +4660,32 @@ const Slop = (() => {
         }
         const savedAt = (p) => valueAt(saved, p);
         const differs = (p) => JSON.stringify(valueAt(text, p)) !== JSON.stringify(savedAt(p));
+        // in a translation: is this text out of date with the words it's from, and say it isn't
+        const baseAt = (p) => valueAt(base, p);
+        const isOld = (p) => translated() && valueAt(text, p) !== undefined && outOfDate(text, p, baseAt(p));
+        const stamp = (p) => { text._from = { ...text._from, [p]: sign(baseAt(p)) }; };
+        // the first language's words, for a text's box and the row over it on the page, and whether they changed since
+        function fromNote(path) {
+            const note = el('div', 'sp-from', `<b>${esc(baseLang.toUpperCase())}</b><span class="sp-from-words"></span><span class="sp-from-old" hidden>Changed since this was translated. <button type="button" class="sp-link">Still right</button></span>`);
+            note.dataset.path = path;
+            note.querySelector('span').lang = baseLang;
+            const b = note.querySelector('button');
+            b.title = 'The translation still says the same: clear this';
+            b.addEventListener('pointerdown', (e) => e.preventDefault());
+            b.addEventListener('click', () => withUndo(`"${where(path)}" is up to date`, () => stamp(path)));
+            return note;
+        }
+        function paintNotes() {
+            if (!translated()) return;
+            [...body.querySelectorAll('.sp-from'), ...float.querySelectorAll('.sp-from')].forEach((x) => {
+                const v = baseAt(x.dataset.path);
+                x.hidden = v === undefined;
+                x.querySelector('.sp-from-words').textContent = v === undefined ? '' : readable(v);
+                x.querySelector('.sp-from-old').hidden = !isOld(x.dataset.path);
+            });
+            const old = new Set(entries().map(([p]) => p).filter(isOld));
+            document.querySelectorAll('[data-slop]').forEach((x) => x.classList.toggle('slop-old', !aside.hidden && old.has(x.dataset.slop)));
+        }
         // how many texts changed since the last save (and the categories, as one)
         function unsaved() {
             const paths = new Set([...entries(), ...entries(saved)].map(([p]) => p));
@@ -4572,6 +4704,8 @@ const Slop = (() => {
         async function save() {
             if (busy || !unsaved()) return;
             if (stale) { status('This page is out of date: reload it to save (copy any edits first)', 'error'); return; }
+            // a translation changed since the last save was read against the words shown with it: it's from those now
+            if (translated()) entries().forEach(([p]) => { if (differs(p) && isOld(p)) stamp(p); });
             const body = JSON.stringify(text);
             if (mode === 'local') {
                 // with the page as it was published, so the copy can be carried over to the author's next version
@@ -4586,7 +4720,7 @@ const Slop = (() => {
             busy = true;
             paintSave();
             try {
-                const res = await fetch('/__slop', { method: 'POST', headers: { 'content-type': 'application/json' }, body });
+                const res = await fetch(endpoint(), { method: 'POST', headers: { 'content-type': 'application/json' }, body });
                 const out = await res.text();
                 // with the file's changes coming in (`fromFile`), they're merged in first and the next save goes through
                 if (res.status === 409) { if (!listening) stale = true; throw new Error(listening ? 'the file changed. Its changes are merged in: save again' : out); }
@@ -4704,7 +4838,7 @@ const Slop = (() => {
             render();
         }
         if (mode === 'file' && typeof EventSource === 'function') {
-            const events = new EventSource('/__slop/events');
+            const events = new EventSource(`${endpoint()}/events`);
             events.onopen = () => { listening = true; };
             events.onerror = () => { listening = events.readyState === EventSource.OPEN; };
             events.onmessage = (e) => {
@@ -4712,6 +4846,13 @@ const Slop = (() => {
                 try { theirs = JSON.parse(e.data); } catch { return; }
                 fromFile(theirs);
             };
+            // the first language's words changed in the file: what's out of date here may have too
+            events.addEventListener('base', (e) => {
+                try { base = byLang[baseLang] = JSON.parse(e.data); } catch { return; }
+                fill();
+                liven();
+                numbers();
+            });
         }
         function touched() {
             numbers();
@@ -4735,7 +4876,18 @@ const Slop = (() => {
             liven();
             render();
         }
-        addEventListener('beforeunload', (e) => { if (busy || unsaved()) { e.preventDefault(); e.returnValue = ''; } });
+        // to another language: the page again, in it. What isn't saved stays as this language's draft
+        let leaving = false;
+        function leave(to) {
+            if (busy) { status('Saving: try again in a moment', 'warn'); return; }
+            keepDraft();
+            leaving = !stale && (!unsaved() || session.get(DRAFT) !== null);
+            store.set(LANG, to);
+            const url = new URL(location.href);
+            url.searchParams.set('lang', to);
+            location.assign(url);
+        }
+        addEventListener('beforeunload', (e) => { if (leaving) return; if (busy || unsaved()) { e.preventDefault(); e.returnValue = ''; } });
         // a reload keeps what isn't saved, in this tab, still unsaved: a page in a frame (or a browser that skips the
         // prompt) can't ask before it goes. Kept only while the page's version is the one it was based on
         const DRAFT = `slop-draft:${pageKey()}`;
@@ -4933,8 +5085,12 @@ const Slop = (() => {
         } catch { /* none */ }
         // the editor is open from the start: the page's words can be typed into, and the bar (or the panel) is there
         if (aside.hidden) open(true);
-        return { render: () => { if (!aside.hidden) render(); }, touched, open, reset };
+        return { render: () => { if (!aside.hidden) render(); }, touched, open, reset, leave };
     }
+
+    // where `slop-editor edit` answers for the block being read. A translation's isn't under /__slop, which an older
+    // version would answer by saving it over the first language's
+    const endpoint = () => `/__slop${translated() ? `-${lang}` : ''}`;
 
     // after the page changes the text itself (Slop.set, Slop.remove): refill the page, rebuild the editor and save
     let ed = null;
@@ -4966,6 +5122,7 @@ const Slop = (() => {
         Object.assign(config, options);
         fill();
         document.querySelectorAll('[data-slop-meter]').forEach((x) => { meters.push(buildMeter(x)); });
+        document.querySelectorAll('[data-slop-lang]').forEach(buildLang);
         new MutationObserver((changes) => changes.forEach((c) => c.addedNodes.forEach(added))).observe(document.body, { childList: true, subtree: true });
         theme(true);
         const watch = new MutationObserver(theme);
@@ -4991,8 +5148,8 @@ const Slop = (() => {
         };
         // the file editor only on this machine, under `slop-editor edit` (a GET there answers "slop-editor")
         if (!/^(localhost|127\.0\.0\.1|\[::1\])$/.test(location.hostname)) return local();
-        fetch('/__slop').then((res) => (res.ok ? res.text() : '')).then((s) => { if (s === 'slop-editor') ed = editor('file'); else local(); }).catch(local);
+        fetch(endpoint()).then((res) => (res.ok ? res.text() : '')).then((s) => { if (s === 'slop-editor') ed = editor('file'); else local(); }).catch(local);
     }
 
-    return { ...core, get, set, remove, edited, reset, entries, categories, html, words, paragraphs, fill, refresh, onChange, reveal, meter, start, get text() { return text; } };
+    return { ...core, get, set, remove, edited, reset, entries, categories, html, words, paragraphs, fill, refresh, onChange, reveal, meter, start, setLang, get lang() { return lang; }, get langs() { return [baseLang, ...others]; }, get text() { return text; } };
 })();

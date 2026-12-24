@@ -582,3 +582,11 @@ test('slop-editor/vite: the block and the code go in the page, and the editor sa
     assert.equal((await call('POST', 'not json'))[0], 400);
     assert.equal(JSON.parse(await readFile(file, 'utf8')).a.b, 'Edited');
 });
+
+test('a translation is out of date once the original\'s words change, not when only their author does', () => {
+    const block = { _from: { 'a.p1': Slop.sign('Some words') } };
+    assert.equal(Slop.outOfDate(block, 'a.p1', [{ ok: 'Some ' }, { me: 'words' }]), false);
+    assert.equal(Slop.outOfDate(block, 'a.p1', 'Some other words'), true);
+    assert.equal(Slop.outOfDate(block, 'a.p2', 'Never recorded'), true);
+    assert.equal(Slop.outOfDate(block, 'a.p3', undefined), false);
+});

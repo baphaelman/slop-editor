@@ -243,6 +243,23 @@ Pointing at a category in a legend dims everyone else's words, in the meter's se
 
 The colors apply inside `.slop-on` (on `<html>` while the page's switch is on, or a section switched on) and not inside `.slop-off` (a section switched off). Pointing at a category sets `data-slop-only="<id>"` on the section.
 
+## A second language
+
+Give the page's other language a block of its own, with the same paths:
+
+```html
+<script type="application/json" id="slop-text-fr">{"version": 1, "intro": {"p1": "Bonjour."}}</script>
+<span data-slop-lang></span>   <!-- EN FR, a button each -->
+```
+
+- **Who gets it:** a reader gets the first of their browser's languages the page has. The switch overrides that, and their choice is remembered. `?lang=fr` opens one language, and so does a copy of the page with `<html lang="fr">`. With `<link rel="alternate" hreflang="fr">` tags, the switch also changes the address.
+- **Translations are written ahead**, never made in the browser. A text without one shows the original.
+- **Authorship is per language.** An AI's translation of your words isn't yours: give it a category of its own in the `fr` block (`"_categories": {"translated": {"label": "My words, translated by AI"}}`). `_categories` also names the built-in ones in that language.
+- **Editing:** `slop-editor edit` has a button per language. In a translation it shows the original over each text, outlines the ones whose original changed since, and lists them under **Outdated**. Changing one, or **Still right**, clears that.
+- **For agents:** after translating, run `slop-editor translated page.html fr [path …]`, which records what each text was translated from. `slop-editor check` lists what's missing or outdated.
+
+In a Vite app, only the first language is read for now.
+
 ## Rules for agents
 
 Any agent can read the [full instructions](https://github.com/baphaelman/slop-editor/blob/main/skills/slop-editor/SKILL.md). The main rules are below.

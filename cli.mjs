@@ -36,10 +36,15 @@ const BLOCK = /(<script type="application\/json" id="slop-text">)([\s\S]*?)(<\/s
 // the format's functions, from slop.js itself (it returns only those outside a browser)
 const Slop = new Function(`${await readFile(path.join(here, 'slop.js'), 'utf8')}\nreturn Slop;`)();
 
-function readBlock(html, name) {
+// a page's other languages each have a block of their own: id="slop-text-fr"
+const blockOf = (lang) => (lang ? new RegExp(BLOCK.source.replace('slop-text', `slop-text-${lang}`)) : BLOCK);
+const languagesIn = (html) => [...html.matchAll(/<script type="application\/json" id="slop-text-([A-Za-z]+(?:-[A-Za-z0-9]+)*)">/g)].map((m) => m[1]);
+
+function readBlock(html, name, lang = '') {
     if (name.endsWith('.json')) return JSON.parse(html); // a block kept in a file of its own
-    const m = BLOCK.exec(html);
-    if (!m) throw new Error(`${name} has no <script type="application/json" id="slop-text"> block (run install first)`);
+    const m = blockOf(lang).exec(html);
+    if (!m) throw new Error(lang ? `${name} has no <script type="application/json" id="slop-text-${lang}"> block`
+        : `${name} has no <script type="application/json" id="slop-text"> block (run install first)`);
     return JSON.parse(m[2]);
 }
 // JSON inside a <script>: "</" would end the element early
@@ -275,7 +280,44 @@ async function check(file) {
     if (missing.length) console.log(`  missing from the block: ${missing.join(', ')}`);
     const asked = waiting(text);
     if (asked.length) console.log(`  waiting for an agent to find: ${asked.map((c) => c.label).join(', ')}`);
-    return missing.length ? 1 : 0;
+    // each translation: how much of it there is, and what's missing or out of date
+    let gaps = 0;
+    for (const lang of name(file).endsWith('.json') ? [] : languagesIn(html)) {
+        const other = readBlock(html, file, lang);
+        const theirs = textsOf(other);
+        const at = new Map(theirs);
+        const mk = Slop.makeup(theirs.map(([, v]) => v));
+        const olabel = labelIn(other);
+        console.log(`  ${lang} (version ${other.version}): ${mk.allWords.toLocaleString()} words · ${Object.entries(mk.counts).sort((a, b) => b[1] - a[1]).map(([id, n]) => `${olabel(id)} ${Slop.percent(n / mk.letters)}`).join(' · ')}`);
+        const untranslated = entries.filter(([p]) => !at.has(p)).map(([p]) => p);
+        const extra = theirs.filter(([p]) => !paths.has(p)).map(([p]) => p);
+        const old = entries.filter(([p, v]) => at.has(p) && Slop.outOfDate(other, p, v)).map(([p]) => p);
+        if (untranslated.length) console.log(`    not translated: ${untranslated.join(', ')}`);
+        if (extra.length) console.log(`    only in ${lang}: ${extra.join(', ')}`);
+        if (old.length) console.log(`    out of date (the original changed): ${old.join(', ')}`);
+        gaps += untranslated.length + old.length;
+    }
+    return missing.length || gaps ? 1 : 0;
+}
+const name = (file) => path.basename(file);
+
+// say a language's texts (all of them, or some paths) match the first language's as it is now: what an agent runs
+// after translating, so the editor can tell when the original changes
+async function translated(file, lang, only) {
+    const html = await readFile(file, 'utf8');
+    const text = readBlock(html, file);
+    const other = readBlock(html, file, lang);
+    const at = new Map(textsOf(other));
+    const all = new Map(textsOf(text));
+    const unknown = only.filter((p) => !at.has(p) || !all.has(p));
+    if (unknown.length) throw new Error(`not in both languages: ${unknown.join(', ')}`);
+    const from = Object.fromEntries([...all].filter(([p]) => at.has(p)).flatMap(([p, v]) => {
+        const sign = !only.length || only.includes(p) ? Slop.sign(v) : other._from?.[p];
+        return sign === undefined ? [] : [[p, sign]];
+    }));
+    const { version, ...rest } = other;
+    await writeFile(file, html.replace(blockOf(lang), (_, a, __, b) => a + serialize({ version: version + 1, ...rest, _from: from }) + b));
+    console.log(`${lang}: ${only.length || Object.keys(from).length} texts are up to date with the original`);
 }
 
 /* ---------- categories to find ---------- */
@@ -407,43 +449,55 @@ const TYPES = {
 // POST /__slop takes the whole text block. Its `version` must be the file's current one (otherwise 409: the file
 // changed since the page loaded it), and every save bumps it. A GET answers "slop-editor": that's how the page knows.
 // GET /__slop/events streams the block (server-sent events) whenever the file's changes (a save, or an agent writing in
-// it), and once on connecting, so an open page merges it in instead of meeting a 409
+// it), and once on connecting, so an open page merges it in instead of meeting a 409.
+// A page's other languages answer the same at /__slop-fr, each with its own block and version. Their events also carry
+// the first language's block, as a `base` event, so the editor knows which translations it left out of date
 async function edit(file, { port, fixed, open }) {
     const root = path.dirname(file);
     const name = path.basename(file);
     const html = await readFile(file, 'utf8');
     readBlock(html, name); // fail now, not on the first save
+    const langsOf = (page) => ['', ...(name.endsWith('.json') ? [] : languagesIn(page))]; // '' is the first language
+    langsOf(html).forEach((lang) => readBlock(html, name, lang));
     // a page that inlines the code gets this version's, so a page on its own stays current
     if (!name.endsWith('.json') && STYLE.test(html) && SCRIPT.test(html)) await sync(file);
     const asked = waiting(readBlock(html, name));
     if (asked.length) console.log(`Waiting for an agent to find: ${asked.map((c) => c.label).join(', ')}`);
     let queue = Promise.resolve(); // one save at a time
-    const listeners = new Set();
-    let sent = JSON.stringify(readBlock(html, name)); // the block as this server last wrote it or sent it
-    const tell = (res, block) => res.write(`data: ${block}\n\n`);
-    watchFile(file, { interval: 300 }, async () => {
-        let block;
-        try { block = JSON.stringify(readBlock(await readFile(file, 'utf8'), name)); } catch { return; } // mid-write, or not valid yet
-        if (block === sent) return;
-        sent = block;
-        console.log(`the file changed${listeners.size ? ': sent to the open page' : ''}`);
-        listeners.forEach((res) => tell(res, block));
+    const listeners = new Map(); // an open page's connection → its language
+    const sent = new Map(langsOf(html).map((lang) => [lang, JSON.stringify(readBlock(html, name, lang))])); // each block as this server last wrote it or sent it
+    const tell = (res, block, event) => res.write(`${event ? `event: ${event}\n` : ''}data: ${block}\n\n`);
+    const tellAll = (lang) => listeners.forEach((theirs, res) => {
+        if (theirs === lang) tell(res, sent.get(lang));
+        else if (!lang) tell(res, sent.get(''), 'base');
     });
-    const save = (body) => {
+    watchFile(file, { interval: 300 }, async () => {
+        let page;
+        try { page = await readFile(file, 'utf8'); } catch { return; }
+        langsOf(page).forEach((lang) => {
+            let block;
+            try { block = JSON.stringify(readBlock(page, name, lang)); } catch { return; } // mid-write, or not valid yet
+            if (block === sent.get(lang)) return;
+            sent.set(lang, block);
+            console.log(`the file changed${lang && ` (${lang})`}${listeners.size ? ': sent to the open page' : ''}`);
+            tellAll(lang);
+        });
+    });
+    const save = (body, lang) => {
         const run = queue.then(async () => {
             const text = JSON.parse(body);
             if (!text || typeof text !== 'object' || Array.isArray(text) || typeof text.version !== 'number') {
                 return [400, 'expected an object with a numeric "version"'];
             }
             const html = await readFile(file, 'utf8');
-            const current = readBlock(html, name);
+            const current = readBlock(html, name, lang);
             if (text.version !== current.version) return [409, 'the file changed since this page loaded it. Reload the page (copy any unsaved edits first)'];
             const saved = { ...text, version: current.version + 1 };
-            sent = JSON.stringify(saved);
+            sent.set(lang, JSON.stringify(saved));
             const tmp = `${file}.saving`;
-            await writeFile(tmp, html.replace(BLOCK, (_, a, __, b) => a + serialize(saved) + b));
+            await writeFile(tmp, html.replace(blockOf(lang), (_, a, __, b) => a + serialize(saved) + b));
             await rename(tmp, file);
-            listeners.forEach((res) => tell(res, sent)); // another tab on the page merges it in; this one has it
+            tellAll(lang); // another tab on the page merges it in; this one has it
             return [200, String(saved.version)];
         });
         queue = run.catch(() => {});
@@ -455,17 +509,23 @@ async function edit(file, { port, fixed, open }) {
             res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' });
             res.end(body);
         };
-        if (url.pathname === '/__slop/events') {
+        const [, lang = '', events] = /^\/__slop(?:-([A-Za-z0-9-]+))?(\/events)?$/.exec(url.pathname) ?? [, null];
+        if (lang && !sent.has(lang)) return send(404, `no ${lang} block`);
+        if (events) {
             let from = '/';
             try { from = decodeURIComponent(new URL(req.headers.referer).pathname); } catch { /* no referer */ }
             if (from !== '/' && from !== `/${name}`) return send(404, '');
             res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-store' });
-            try { tell(res, JSON.stringify(readBlock(await readFile(file, 'utf8'), name))); } catch { /* the next change */ }
-            listeners.add(res);
+            try {
+                const page = await readFile(file, 'utf8');
+                tell(res, JSON.stringify(readBlock(page, name, lang)));
+                if (lang) tell(res, JSON.stringify(readBlock(page, name)), 'base');
+            } catch { /* the next change */ }
+            listeners.set(res, lang);
             req.on('close', () => listeners.delete(res));
             return;
         }
-        if (url.pathname === '/__slop') {
+        if (lang !== null) {
             // only the page being edited: another page in its folder would save its own block into this file
             let from = '/';
             try { from = decodeURIComponent(new URL(req.headers.referer).pathname); } catch { /* no referer: curl, say */ }
@@ -475,8 +535,8 @@ async function edit(file, { port, fixed, open }) {
             req.on('data', (chunk) => { body += chunk; });
             req.on('end', async () => {
                 try {
-                    const [status, out] = await save(body);
-                    if (status === 200) console.log(`saved version ${out}`);
+                    const [status, out] = await save(body, lang);
+                    if (status === 200) console.log(`saved version ${out}${lang && ` (${lang})`}`);
                     send(status, out);
                 } catch (e) {
                     send(400, e.message);
@@ -604,7 +664,7 @@ const hookFlag = args.includes('--hook') && args.splice(args.indexOf('--hook'), 
 const titleFlag = flag('--title');
 const [cmd, ...rest] = args;
 const files = (cmd === 'md' && !rest.length ? ['notes.html'] : rest).map((f) => path.resolve(f));
-const usage = 'usage: slop-editor install <page.html | file.jsx | folder> [--auto] [--author ai|me] [--text words.json] [--dry-run] | sync <page.html …> | edit <page.html> [--port N] [--no-open] | md [page.html] [--title "…"] [--port N] [--no-open] | check <page.html …> | history <page.html> | pending [dir|page …] [--hook] | outdated [dir|page …] [--hook]';
+const usage = 'usage: slop-editor install <page.html | file.jsx | folder> [--auto] [--author ai|me] [--text words.json] [--dry-run] | sync <page.html …> | edit <page.html> [--port N] [--no-open] | md [page.html] [--title "…"] [--port N] [--no-open] | check <page.html …> | translated <page.html> <lang> [path …] | history <page.html> | pending [dir|page …] [--hook] | outdated [dir|page …] [--hook]';
 
 if (cmd !== 'help' && cmd !== 'pending' && cmd !== 'outdated' && cmd && !files.length) {
     console.error(usage);
@@ -667,6 +727,9 @@ try {
         let status = 0;
         for (const file of files) status |= await check(file);
         process.exitCode = status;
+    } else if (cmd === 'translated') {
+        if (!rest[1]) throw new Error('translated takes a page and a language: slop-editor translated page.html fr [path …]');
+        await translated(files[0], rest[1], rest.slice(2));
     } else if (cmd === 'history') {
         for (const file of files) await history(file);
     } else if (cmd === 'pending') {

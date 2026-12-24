@@ -34,6 +34,13 @@ For contributors and their agents. [README.md](README.md) is the reference for p
 - **Mine**: `me` plus `ok`, the share the editor calls yours. Data counts as neither.
 - **Copy**: one of several texts with the same words (a repeat).
 
+## Languages
+
+- Another language is a whole block, `slop-text-<lang>`, with its own `version`. slop.js picks one at load (`pickLang`) and points `text` at it, so everything else works on one block, as before. `base` is the first language's. `get` and a list's paragraphs (`shownKeys`) fall back to it.
+- `_from` in a translation: path → `sign` of the words it was translated from (words only, so approving the original changes nothing). `outOfDate` compares them. A text with none counts as outdated. A save stamps the outdated texts it changed.
+- The server answers a translation at `/__slop-fr`, never under `/__slop`: an older version would answer there and save it over the first language's block. Its events carry the first language's block too, as `base`.
+- Readers switch in place. The editor reloads the page (`leave`), with a draft per language.
+
 ## The format
 
 ```json

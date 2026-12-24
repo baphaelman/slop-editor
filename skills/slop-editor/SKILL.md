@@ -26,6 +26,10 @@ When loaded by the Claude Code plugin, use its bundled `node "${CLAUDE_PLUGIN_RO
 
 **Converting a page that already has text:** everything that isn't obviously a label becomes AI text. If the user has already written or edited some of it, record their words as `{"me": ...}` pieces, with a word-level diff, and tell them what you attributed to them.
 
+## A page in two languages
+
+The other language is a second block, `slop-text-fr`, with the same paths (README, "A second language"). Your translation of the user's words is never `me`: use a category such as `translated`. After translating or updating texts, bump that block's `version` and run `npx slop-editor translated <page.html> fr <path …>` for the ones you did. When you change the first language's words, update their translations too, or tell the user which `check` lists as outdated.
+
 ## A markdown box to work in together
 
 When the user wants a document to work on with you (a plan, an outline, notes, a draft), give them a markdown box: a page that's one box of markdown filling the window, colored by who wrote what, which they type into where it is.
