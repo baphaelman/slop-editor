@@ -545,7 +545,10 @@ async function edit(file, { port, fixed, open }) {
             return;
         }
         if (req.method !== 'GET' && req.method !== 'HEAD') return send(405, '');
-        const target = path.resolve(root, '.' + decodeURIComponent(url.pathname === '/' ? `/${name}` : url.pathname));
+        // a site's page asks for its own folder by its address on the site (/night-run/photo.jpg): that's this folder
+        const asked = decodeURIComponent(url.pathname === '/' ? `/${name}` : url.pathname);
+        const own = `/${path.basename(root)}/`;
+        const target = path.resolve(root, '.' + (asked.startsWith(own) && !existsSync(path.join(root, own)) ? asked.slice(own.length - 1) : asked));
         if (!target.startsWith(root + path.sep)) return send(403, 'outside the page\'s folder');
         try {
             if (!(await stat(target)).isFile()) return send(404, 'not found');
