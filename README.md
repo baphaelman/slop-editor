@@ -56,6 +56,7 @@ npx slop-editor install --auto src          # a React app on Vite: the plugin, S
 npx slop-editor edit page.html     # open the page with the editor; it saves into the file (and re-inlines the current code)
 npx slop-editor md notes.html      # a markdown box to write in with your agent: makes the page (from playground.html) if needed, then edits it
 npx slop-editor check page.html    # how much is yours, repeated text, texts the block lacks
+npx slop-editor translated page.html fr  # say the French matches the original as it is now (or only some paths)
 npx slop-editor history page.html  # what each git commit did to who wrote what (a page, or a block kept as .json)
 npx slop-editor sync page.html     # re-inline the current slop.css and slop.js
 npx slop-editor pending            # categories you asked an agent to find, in the pages under this folder
